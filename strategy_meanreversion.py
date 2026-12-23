@@ -218,3 +218,88 @@ def adx_diagnostic(
         rows.append(_row(na_frame, "ADX n/a"))
     rows.append(_row(frame, "Celkom"))
     return rows
+
+
+def adx_diagnostic_with_swap(
+    trades: pd.DataFrame,
+    adx: pd.Series,
+    swap_per_trade,
+    threshold: float = 25.0,
+) -> list[dict]:
+    """Split trades by ADX(14) at their ENTRY date, with swap attributed.
+
+    Like :func:`adx_diagnostic`, but each trade also carries its
+    attributed overnight financing (``swap_per_trade``, a Series
+    indexed like ``trades`` in EUR, as returned by
+    ``swap.attribute_swap_legs``). Each row reports the trade P&L
+    (``trade_pnl_eur``, the same meaning as ``total_pnl_eur`` in
+    :func:`adx_diagnostic`), the attributed swap (``swap_eur``), the
+    total P&L (``total_pnl_eur`` = trade P&L + swap) and the average
+    total P&L per trade (``avg_total_pnl_eur``). Win rate is still
+    computed from the trade P&L (``pnl_eur > 0``), unchanged from
+    :func:`adx_diagnostic`.
+
+    Bucket sums reconcile exactly (up to float rounding): the sum of
+    ``swap_eur`` over the buckets equals the total attributed swap
+    and the sum of ``total_pnl_eur`` over the buckets equals the
+    total trade P&L plus the total swap.
+    """
+    empty_row = {
+        "bucket": "",
+        "n_trades": 0,
+        "win_rate_pct": 0.0,
+        "trade_pnl_eur": 0.0,
+        "avg_trade_pnl_eur": 0.0,
+        "swap_eur": 0.0,
+        "total_pnl_eur": 0.0,
+        "avg_total_pnl_eur": 0.0,
+    }
+    if trades is None or len(trades) == 0:
+        rows = []
+        for label in (f"ADX < {threshold:g}", f"ADX >= {threshold:g}", "Celkom"):
+            row = dict(empty_row)
+            row["bucket"] = label
+            rows.append(row)
+        return rows
+
+    def _row(frame: pd.DataFrame, label: str) -> dict:
+        n = len(frame)
+        if n == 0:
+            row = dict(empty_row)
+            row["bucket"] = label
+            return row
+        pnl = frame["pnl_eur"].astype(float)
+        swap = frame["_swap"].astype(float)
+        total = pnl + swap
+        wins = int((pnl > 0).sum())
+        return {
+            "bucket": label,
+            "n_trades": int(n),
+            "win_rate_pct": float(wins / n * 100.0),
+            "trade_pnl_eur": float(pnl.sum()),
+            "avg_trade_pnl_eur": float(pnl.mean()),
+            "swap_eur": float(swap.sum()),
+            "total_pnl_eur": float(total.sum()),
+            "avg_total_pnl_eur": float(total.mean()),
+        }
+
+    values = []
+    for date in trades["entry_date"]:
+        try:
+            values.append(float(adx.asof(pd.Timestamp(date))))
+        except (KeyError, TypeError, ValueError):
+            values.append(float("nan"))
+    frame = trades.copy()
+    frame["_adx"] = pd.Series(values, index=frame.index)
+    frame["_swap"] = (
+        pd.Series(swap_per_trade).reindex(frame.index).fillna(0.0).astype(float)
+    )
+    rows = [
+        _row(frame[frame["_adx"] < threshold], f"ADX < {threshold:g}"),
+        _row(frame[frame["_adx"] >= threshold], f"ADX >= {threshold:g}"),
+    ]
+    na_frame = frame[frame["_adx"].isna()]
+    if len(na_frame):
+        rows.append(_row(na_frame, "ADX n/a"))
+    rows.append(_row(frame, "Celkom"))
+    return rows

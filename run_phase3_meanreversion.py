@@ -36,7 +36,10 @@ SMA(20) +/- 2 sigma. Pipeline mirrors the SMA strategy
      result; the no-swap variant is the reference.
   8. Regime diagnostic (ADX(14) at entry date, diagnostic only, NOT
      a filter): trades split into non-trending (ADX < 25) and
-     trending (ADX >= 25).
+     trending (ADX >= 25), with the attributed swap per trade
+     (trade P&L, swap, total P&L); if the attribution were not
+     exact, the diagnostic would fall back to trade P&L before
+     financing (no estimates).
   9. Print the Markdown report to stdout; write it to a file only
      when --output is given.
 
@@ -74,10 +77,11 @@ from run_phase3_eurusd_swap import _trade_identity
 from strategy_meanreversion import (
     add_bollinger,
     adx_diagnostic,
+    adx_diagnostic_with_swap,
     compute_adx,
     generate_signals_meanreversion,
 )
-from swap import SwapProvider
+from swap import SwapProvider, attribute_swap_legs, swap_limitations_md
 
 # SMA strategy (strategy 1, Phase 3) results — from
 # results/phase3_eurusd_report.md (commit 3392324d, swap variant
@@ -152,11 +156,36 @@ def _metrics_table_mr(metrics: dict, n_rows: int, costs_eur: float,
     return table
 
 
-def _adx_table(rows: list[dict]) -> str:
-    """Markdown table for one ADX diagnostic split."""
+def _adx_table(rows: list[dict], with_swap: bool = True) -> str:
+    """Markdown table for one ADX diagnostic split.
+
+    With swap attribution (``with_swap=True``) the table has one
+    column per P&L component: trade P&L, attributed swap and total
+    P&L (trades + swap), plus the average total P&L per trade.
+    Without it (fallback) the table is the original one: trade P&L
+    only, labelled as pre-financing.
+    """
+    if with_swap:
+        lines = [
+            "| Režim pri vstupe | Počet obchodov | Win rate (%) | "
+            "P&L obchodov (EUR) | Swap (EUR) | Celkové P&L (EUR) | "
+            "Priemerné celkové P&L na obchod (EUR) |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for row in rows:
+            lines.append(
+                f"| {row['bucket']} | {row['n_trades']} | "
+                f"{_fmt(row['win_rate_pct'])} | "
+                f"{_fmt(row['trade_pnl_eur'])} | "
+                f"{_fmt(row['swap_eur'])} | "
+                f"{_fmt(row['total_pnl_eur'])} | "
+                f"{_fmt(row['avg_total_pnl_eur'])} |"
+            )
+        return "\n".join(lines)
     lines = [
         "| Režim pri vstupe | Počet obchodov | Win rate (%) | "
-        "Celkové P&L (EUR) | Priemerné P&L na obchod (EUR) |",
+        "P&L obchodov pred financovaním (EUR) | "
+        "Priemerné P&L na obchod (EUR) |",
         "|---|---|---|---|---|",
     ]
     for row in rows:
@@ -296,14 +325,18 @@ def _assessment_mr(train_metrics: dict, test_metrics: dict,
 def generate_report(config: dict, data_info: dict,
                     ref: dict, sw: dict, boundary: dict | None,
                     adx_rows_all: list[dict], adx_rows_test: list[dict],
-                    identity: dict) -> str:
+                    identity: dict, adx_with_swap: bool = True) -> str:
     """Build the Markdown report.
 
     ``ref`` / ``sw`` are dicts with keys train/test (segment dicts
     with metrics, total_costs_eur and swap_total_eur). ``boundary``
     is the boundary dict from run_backtest (reference run).
     ``adx_rows_all`` / ``adx_rows_test`` are the ADX diagnostic rows
-    (whole period / test only, swap variant). ``identity`` is the
+    (whole period / test only, swap variant). ``adx_with_swap``
+    selects the table shape: True = rows from
+    ``adx_diagnostic_with_swap`` (trade P&L, swap, total P&L),
+    False = fallback rows from ``adx_diagnostic`` (trade P&L only,
+    labelled as pre-financing). ``identity`` is the
     trade-identity check between the two variants.
     """
     ref_train, ref_test = ref["train"], ref["test"]
@@ -549,6 +582,7 @@ def generate_report(config: dict, data_info: dict,
                  "equity, a preto aj veľkosť neskorších pozícií a "
                  "vyhodnotenie limitov.")
     lines.append("")
+    lines.extend(swap_limitations_md(include_sensitivity=False))
     lines.append("### Tréningová časť (so swapmi)")
     lines.append("")
     sw_train_metrics = dict(sw_train["metrics"])
@@ -640,14 +674,38 @@ def generate_report(config: dict, data_info: dict,
                  "alpha = 1/14, adjust=False) z TR a smerových pohybov "
                  "(pozri strategy_meanreversion.compute_adx). Ak by "
                  "stratégia zlyhávala práve v trendoch, ukáže sa to tu.")
-    lines.append("")
-    lines.append("### Celé obdobie (so swapmi)")
-    lines.append("")
-    lines.append(_adx_table(adx_rows_all))
-    lines.append("")
-    lines.append("### Test (so swapmi)")
-    lines.append("")
-    lines.append(_adx_table(adx_rows_test))
+    if adx_with_swap:
+        lines.append("P&L obchodov je súčet P&L uzavretých obchodov bez "
+                     "financovania. Stĺpec Swap je swap atribuovaný "
+                     "jednotlivým obchodom: swapová noha datovaná dňom t "
+                     "patrí obchodu, ktorý bol otvorený po zatvorení dňa "
+                     "t (vstup ≤ t < výstup). Celkové P&L = P&L obchodov "
+                     "+ swap. Súčet swapov po režimoch sa rovná celkovému "
+                     "swapu a súčet celkových P&L po režimoch sa rovná "
+                     "celkovému P&L.")
+        lines.append("")
+        lines.append("### Celé obdobie (so swapmi)")
+        lines.append("")
+        lines.append(_adx_table(adx_rows_all, with_swap=True))
+        lines.append("")
+        lines.append("### Test (so swapmi)")
+        lines.append("")
+        lines.append(_adx_table(adx_rows_test, with_swap=True))
+    else:
+        lines.append("Swap sa podľa režimu nerozdeľuje: atribúcia "
+                     "swapových nôh k jednotlivým obchodom nebola "
+                     "jednoznačná, takže sa žiadny odhad nepoužil. P&L v "
+                     "tabuľkách je preto P&L obchodov pred financovaním "
+                     "(bez swapových nákladov); celkové náklady na swap "
+                     "sú uvedené v sekcii Variant so swapmi.")
+        lines.append("")
+        lines.append("### Celé obdobie (P&L obchodov pred financovaním)")
+        lines.append("")
+        lines.append(_adx_table(adx_rows_all, with_swap=False))
+        lines.append("")
+        lines.append("### Test (P&L obchodov pred financovaním)")
+        lines.append("")
+        lines.append(_adx_table(adx_rows_test, with_swap=False))
     lines.append("")
     lines.extend(_assessment_mr(sw_train["metrics"], sw_test["metrics"],
                                  SMA_RESULTS["swap"]["test"]))
@@ -843,17 +901,48 @@ def main(argv=None) -> int:
     sw = {"train": sw_train, "test": sw_test}
 
     # 3. Regime diagnostic (swap variant, original entry dates).
+    # Swap legs are attributed to trades by the half-open rule
+    # entry_date <= leg date < exit_date (see swap.attribute_swap_legs).
+    # If any leg cannot be attributed exactly, fall back to the
+    # pre-financing diagnostic (no estimates are used).
     boundary_date = ref_result["boundary"]["date"]
     threshold = float(config["adx_trend_threshold"])
-    adx_rows_all = adx_diagnostic(sw_result["trades"], adx, threshold)
-    adx_rows_test = adx_diagnostic(
-        sw_result["trades"][sw_result["trades"]["exit_date"] >= boundary_date],
-        adx, threshold,
+    sw_per_trade, unattributed_all = attribute_swap_legs(
+        sw_result["trades"], sw_result["swap_legs"]
     )
+    test_trades = sw_result["trades"][
+        sw_result["trades"]["exit_date"] >= boundary_date
+    ]
+    test_legs = [
+        leg for leg in sw_result["swap_legs"] if leg["date"] >= boundary_date
+    ]
+    sw_per_trade_test, unattributed_test = attribute_swap_legs(
+        test_trades, test_legs
+    )
+    if not unattributed_all and not unattributed_test:
+        adx_rows_all = adx_diagnostic_with_swap(
+            sw_result["trades"], adx, sw_per_trade, threshold
+        )
+        adx_rows_test = adx_diagnostic_with_swap(
+            test_trades, adx, sw_per_trade_test, threshold
+        )
+        adx_with_swap = True
+    else:
+        print(
+            "WARNING: swap attribution has unattributed legs "
+            f"(whole: {len(unattributed_all)}, "
+            f"test: {len(unattributed_test)}); falling back to the "
+            "pre-financing ADX diagnostic.",
+            file=sys.stderr,
+        )
+        adx_rows_all = adx_diagnostic(sw_result["trades"], adx, threshold)
+        adx_rows_test = adx_diagnostic(test_trades, adx, threshold)
+        adx_with_swap = False
 
     text = generate_report(
         config, ref_info, ref, sw, ref_boundary,
         adx_rows_all, adx_rows_test, identity,
+        adx_with_swap=adx_with_swap,
     )
     if args.output:
         write_report(args.output, text)

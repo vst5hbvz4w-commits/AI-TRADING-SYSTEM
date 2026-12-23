@@ -44,7 +44,7 @@ from run_phase3_eurusd import (
     resolve,
     run_pipeline,
 )
-from swap import SwapProvider
+from swap import SwapProvider, swap_limitations_md
 
 SENSITIVITY_DIFFS_PCT = (0.0, 1.0, 2.0, 3.0)
 
@@ -190,6 +190,7 @@ def build_swap_section(
     lines.append("- Swap sa účtuje len za noci, keď je pozícia otvorená; "
                  "za dni bez pozície je nulový.")
     lines.append("")
+    lines.extend(swap_limitations_md(include_sensitivity=True))
     lines.append("### Variant so swapmi (reálne sadzby) vs. referencia bez swapov")
     lines.append("")
     lines.append("| Metrika | Tréning bez swapov | Tréning so swapmi | "

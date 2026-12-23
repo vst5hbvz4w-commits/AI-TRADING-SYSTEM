@@ -149,6 +149,17 @@ Poznámka k Sharpe ratio (platí pre obe časti): výnosy sú výnosy na jeden o
 
 Náklady na držanie pozície cez noc (swap) sa modelujú rovnako ako v stratégii 1: swap = smer × veľkosť (EUR) × (r_eur − r_usd) / 100 × počet nocí / 360 (ACT/360, víkend 3 noci). Sadzby sú SKUTOČNÉ dáta: ECB deposit facility rate (ECB Data Portal, FM.D.U2.EUR.4F.KR.DFR.LEV) a effective federal funds rate (FRED, DFF), denné 1999–2026. MODELOVÝ PREDPOKLAD je, že tieto overnight sadzby slúžia ako proxy za swapové sadzby brokera; základný variant používa čistý diferenciál bez marže brokera (marža = 0, optimistický prípad). Swap NEMENÍ signály, vstupy ani výstupy (tie závisia od ceny, nie od equity); mení equity, a preto aj veľkosť neskorších pozícií a vyhodnotenie limitov.
 
+### Obmedzenia modelu swapu
+
+Swap variant je realistická aproximácia, nie presný náklad brokera:
+
+- Kalendárne noci vs. prax brokera: model účtuje každú noc podľa kalendárnych dní medzi zatvoreniami (ACT/360, víkend = 3 noci). Reálny retailový broker používa pravidlo trojitého swapu — zvyčajne v stredu (u niektorých brokerov v piatok) sa účtujú 3 noci naraz kvôli víkendovému vysporiadaniu T+2, ostatné noci po 1. Súčet za celý týždeň je v oboch prípadoch 7 nocí, ale rozdelenie po dňoch sa líši a deň trojitého swapu závisí od brokera a od menového páru. Model preto správne zachytáva týždenný súčet, ale nie denné rozdelenie.
+- Čistý diferenciál bez marže: model používa čistý rozdiel overnight sadzieb (ECB DFR vs. Fed EFFR) bez marže brokera. Reálny retailový broker k diferenciálu pridáva maržu — klientovi platí menej, než je diferenciál, a účtuje viac — a často aj fixný spread v pipoch. Základný variant (marža = 0) je optimistický prípad. Reálne náklady na držanie by preto boli vyššie než modelované.
+- Overnight sadzby nie sú tom-next swapové sadzby: DFR a EFFR sú overnight sadzby, nie skutočné tom-next swapové sadzby brokera. Tie navyše odrážajú likviditu, funding a vlastné ocenenie brokera, takže sa od diferenciálu policy sadzieb môžu líšiť.
+- Zjednodušenia časovania: model neúčtuje zmeny sadzieb počas dňa, sviatky pri value-date ani pevný čas rolloveru brokera (napr. 17:00 EST) — swap sa účtuje pri dennom close za noc do ďalšieho obchodného dňa.
+
+Záver: swap variant je realistická aproximácia — smer a rádová veľkosť nákladov sú správne, presné eurá nie sú zaručené.
+
 ### Tréningová časť (so swapmi)
 
 | Metrika | Hodnota |
@@ -237,22 +248,23 @@ Mean reversion aj SMA stratégia bežia na rovnakých dátach EUR/USD 1999–202
 ## Diagnostika režimu trhu (ADX(14) pri vstupe)
 
 Diagnostika, NIE filter — stratégia ako testovaná ŽIADNY filter nemá. Obchody sú rozdelené podľa ADX(14) v deň vstupu: ADX < 25 = netrendový (bočný) trh, ADX >= 25 = trendový trh. ADX je Wilderovo vyhladenie (ewm, alpha = 1/14, adjust=False) z TR a smerových pohybov (pozri strategy_meanreversion.compute_adx). Ak by stratégia zlyhávala práve v trendoch, ukáže sa to tu.
+P&L obchodov je súčet P&L uzavretých obchodov bez financovania. Stĺpec Swap je swap atribuovaný jednotlivým obchodom: swapová noha datovaná dňom t patrí obchodu, ktorý bol otvorený po zatvorení dňa t (vstup ≤ t < výstup). Celkové P&L = P&L obchodov + swap. Súčet swapov po režimoch sa rovná celkovému swapu a súčet celkových P&L po režimoch sa rovná celkovému P&L.
 
 ### Celé obdobie (so swapmi)
 
-| Režim pri vstupe | Počet obchodov | Win rate (%) | Celkové P&L (EUR) | Priemerné P&L na obchod (EUR) |
-|---|---|---|---|---|
-| ADX < 25 | 236 | 47.03 | -88.63 | -0.38 |
-| ADX >= 25 | 174 | 44.25 | -72.67 | -0.42 |
-| Celkom | 410 | 45.85 | -161.30 | -0.39 |
+| Režim pri vstupe | Počet obchodov | Win rate (%) | P&L obchodov (EUR) | Swap (EUR) | Celkové P&L (EUR) | Priemerné celkové P&L na obchod (EUR) |
+|---|---|---|---|---|---|---|
+| ADX < 25 | 236 | 47.03 | -88.63 | -17.79 | -106.42 | -0.45 |
+| ADX >= 25 | 174 | 44.25 | -72.67 | 5.14 | -67.53 | -0.39 |
+| Celkom | 410 | 45.85 | -161.30 | -12.65 | -173.95 | -0.42 |
 
 ### Test (so swapmi)
 
-| Režim pri vstupe | Počet obchodov | Win rate (%) | Celkové P&L (EUR) | Priemerné P&L na obchod (EUR) |
-|---|---|---|---|---|
-| ADX < 25 | 85 | 48.24 | 44.36 | 0.52 |
-| ADX >= 25 | 55 | 50.91 | 48.91 | 0.89 |
-| Celkom | 140 | 49.29 | 93.27 | 0.67 |
+| Režim pri vstupe | Počet obchodov | Win rate (%) | P&L obchodov (EUR) | Swap (EUR) | Celkové P&L (EUR) | Priemerné celkové P&L na obchod (EUR) |
+|---|---|---|---|---|---|---|
+| ADX < 25 | 85 | 48.24 | 44.36 | -10.87 | 33.50 | 0.39 |
+| ADX >= 25 | 55 | 50.91 | 48.91 | 2.32 | 51.23 | 0.93 |
+| Celkom | 140 | 49.29 | 93.27 | -8.55 | 84.73 | 0.61 |
 
 ## Hodnotenie
 

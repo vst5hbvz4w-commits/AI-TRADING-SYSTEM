@@ -203,6 +203,17 @@ MODELOVÉ PREDPOKLADY (nie namerané hodnoty):
 - Day count ACT/360 a kalendárne dni medzi zatvoreniami (víkend = 3 noci).
 - Swap sa účtuje len za noci, keď je pozícia otvorená; za dni bez pozície je nulový.
 
+### Obmedzenia modelu swapu
+
+Swap variant je realistická aproximácia, nie presný náklad brokera:
+
+- Kalendárne noci vs. prax brokera: model účtuje každú noc podľa kalendárnych dní medzi zatvoreniami (ACT/360, víkend = 3 noci). Reálny retailový broker používa pravidlo trojitého swapu — zvyčajne v stredu (u niektorých brokerov v piatok) sa účtujú 3 noci naraz kvôli víkendovému vysporiadaniu T+2, ostatné noci po 1. Súčet za celý týždeň je v oboch prípadoch 7 nocí, ale rozdelenie po dňoch sa líši a deň trojitého swapu závisí od brokera a od menového páru. Model preto správne zachytáva týždenný súčet, ale nie denné rozdelenie.
+- Čistý diferenciál bez marže: model používa čistý rozdiel overnight sadzieb (ECB DFR vs. Fed EFFR) bez marže brokera. Reálny retailový broker k diferenciálu pridáva maržu — klientovi platí menej, než je diferenciál, a účtuje viac — a často aj fixný spread v pipoch. Základný variant (marža = 0) je optimistický prípad. Citlivostná analýza (konštantný diferenciál 0–3 % p.a.) ohraničuje efekt vyšších nákladov.
+- Overnight sadzby nie sú tom-next swapové sadzby: DFR a EFFR sú overnight sadzby, nie skutočné tom-next swapové sadzby brokera. Tie navyše odrážajú likviditu, funding a vlastné ocenenie brokera, takže sa od diferenciálu policy sadzieb môžu líšiť.
+- Zjednodušenia časovania: model neúčtuje zmeny sadzieb počas dňa, sviatky pri value-date ani pevný čas rolloveru brokera (napr. 17:00 EST) — swap sa účtuje pri dennom close za noc do ďalšieho obchodného dňa.
+
+Záver: swap variant je realistická aproximácia — smer a rádová veľkosť nákladov sú správne, presné eurá nie sú zaručené.
+
 ### Variant so swapmi (reálne sadzby) vs. referencia bez swapov
 
 | Metrika | Tréning bez swapov | Tréning so swapmi | Test bez swapov | Test so swapmi |
