@@ -173,6 +173,71 @@ Kladný výsledok sám o sebe stratégiu za úspešnú neoznačuje. Posúdenie v
 
 Záver: výsledok je kladný, ale stratégia nie je presvedčivá — výnos na jednotku rizika je nízky a/alebo sa výsledky medzi tréningom a testom rozchádzajú. Nie je dôvod ju považovať za úspešnú.
 
+## Náklady na držanie pozície cez noc (swap)
+
+Referenčný variant bez swapov (čísla vyššie) nezahŕňa náklady na držanie forexovej pozície cez noc. Táto sekcia ich modeluje a vyhodnocuje, ako by zmenili výsledok stratégie. Pôvodný výsledok bez swapov zostáva referenčným variantom a nemení sa.
+
+### Model
+
+Denné financovanie jednej noci (v EUR):
+
+    swap = smer × veľkosť (EUR) × (r_eur − r_usd) / 100 × počet nocí / 360
+
+- smer: +1 long EUR/USD, −1 short EUR/USD. Long pozícia dostáva sadzbu EUR a platí sadzbu USD; short je presný opak. Keď je sadzba EUR nižšia než USD, long platí rozdiel (záporný swap); keď je vyššia, long ho zarába.
+- počet nocí = kalendárne dni medzi zatvorením dňa t a zatvorením nasledujúceho obchodného dňa (bežne 1, cez víkend 3, cez sviatky viac). Víkend sa teda účtuje raz, ako 3 noci; žiadne osobitné pravidlo „trojitá streda“ sa nepoužíva.
+- day count ACT/360 (konvencia FX trhu).
+- swap sa pripisuje k equity na zatvorení dňa t za noc t → t+1, len keď je pozícia po zatvorení (vrátane prípadného haltu) stále otvorená. Pozícia zlikvidovaná haltom na zatvorení dňa t už ďalšie financovanie neplatí.
+- swap NEMENÍ signály, vstupy ani výstupy (tie závisia od ceny, nie od equity). Mení equity, a preto aj veľkosť neskorších pozícií (sizing vychádza z equity na zatvorení signálneho dňa) a vyhodnotenie limitov (drawdown / denný limit sa počítajú z equity). To je správne správanie: financovanie účet naozaj mení.
+
+### Skutočné dáta vs. modelové predpoklady
+
+SKUTOČNÉ DÁTA — sadzby:
+- Variant so swapmi používa reálne sadzby: ECB deposit facility rate (ECB Data Portal, FM.D.U2.EUR.4F.KR.DFR.LEV) a effective federal funds rate (FRED, DFF); denné, % p.a., as-of (forward-fill).
+- ECB deposit facility rate (DFR): denné, % p.a., súbor data/ecb_rate.csv, zdroj ECB Data Portal (SDW), séria FM.D.U2.EUR.4F.KR.DFR.LEV, stiahnuté 2026-12-23, pokrytie 1999-01-01 až 2026-12-23 (každý kalendárny deň, bez medzier; 64 zmien sadzby, od 2,00 % cez −0,50 % v rokoch 2019–2022 až po 4,00 % v septembri 2023).
+- Effective federal funds rate (EFFR): denné, % p.a., súbor data/fed_rate.csv, zdroj FRED (Federal Reserve Bank of St. Louis), séria DFF, stiahnuté 2026-12-23, pokrytie v súbore 1999-01-01 až 2026-12-21 (zdrojová séria od 1954-07-01; súbor je orezaný na 1999+).
+- Sadzby sa používajú as-of: sadzba platná na zatvorení dňa t (posledná známa hodnota ≤ dátum t, forward-fill cez víkendy, sviatky aj za posledný pozorovaný dátum — DFF končí 2026-12-21, takže pre 22.–23. 12. 2026 sa použije posledná známa hodnota 4,14 %).
+- Obe sadzby sú overnight sadzby a pokrývajú celé obdobie backtestu 1999-01-04 – 2026-12-23.
+
+MODELOVÉ PREDPOKLADY (nie namerané hodnoty):
+- Dve overnight sadzby (DFR a EFFR) sa používajú ako proxy za swapové sadzby brokera. Reálny retailový broker k diferenciálu pridáva maržu (klientovi platí menej, než je diferenciál, a účtuje viac). Základný variant používa ČISTÝ diferenciál bez marže (marža = 0) — to je optimistický prípad pre obchodníka. Citlivostná analýza nižšie ukazuje, ako sa výsledok mení pri vyššom efektívnom náklade, čo zároveň ohraničuje efekt marže brokera.
+- Day count ACT/360 a kalendárne dni medzi zatvoreniami (víkend = 3 noci).
+- Swap sa účtuje len za noci, keď je pozícia otvorená; za dni bez pozície je nulový.
+
+### Variant so swapmi (reálne sadzby) vs. referencia bez swapov
+
+| Metrika | Tréning bez swapov | Tréning so swapmi | Test bez swapov | Test so swapmi |
+|---|---|---|---|---|
+| Konečné equity (EUR) | 5243.89 | 5223.60 | 5290.61 | 5294.28 |
+| Celkový výnos (%) | 4.88 | 4.47 | 0.89 | 1.35 |
+| CAGR (%) | 0.24 | 0.22 | 0.11 | 0.16 |
+| Sharpe | 0.16 | 0.15 | 0.08 | 0.12 |
+| Profit factor | 1.20 | 1.20 | 1.10 | 1.10 |
+| Win rate (%) | 26.73 | 26.73 | 28.30 | 28.30 |
+| Max drawdown (%) | 6.39 | 6.35 | 3.31 | 3.25 |
+| Počet obchodov | 101.00 | 101.00 | 53.00 | 53.00 |
+| Celkové náklady na swap (EUR) | 0,00 | -18.46 | 0,00 | 24.11 |
+| Celkové obchodné náklady (spread + sklz + komisia, EUR) | 17.02 | 16.96 | 13.51 | 13.48 |
+
+- Celkové náklady na swap: tréning -18.46 EUR, test 24.11 EUR, spolu 5.65 EUR. (Kladné číslo znamená, že stratégia na swapoch celkovo ZAROBILA; záporné, že na ne DOPLATILA.)
+- Obchody sú v oboch variantoch rovnaké: počet 154 v oboch, rovnaké dátumy vstupov a výstupov: áno, rovnaké smery: áno. Najväčší rozdiel veľkosti pozície (sizing závisí od equity, takže drobný rozdiel je správny): 10.00 EUR.
+
+### Citlivostná analýza — konštantný modelový diferenciál
+
+MODELOVÝ PREDPOKLAD (nie namerané hodnoty): namiesto reálnych sadzieb sa predpokladá konštantný diferenciál, ktorý long pozícia platí (r_eur − r_usd = −diferenciál; short ho v rovnakej výške dostáva). Ukazuje robustnosť záveru: ako by sa výsledok menil, keby bol efektívny náklad na držanie vyšší (napr. pre maržu brokera).
+
+| Long platí (% p.a.) | Tréning: konečné equity (EUR) | Tréning: swap celkom (EUR) | Test: konečné equity (EUR) | Test: swap celkom (EUR) | Test: výnos (%) | Test: Sharpe |
+|---|---|---|---|---|---|---|
+| 0.0 | 5243.89 | 0.00 | 5290.61 | 0.00 | 0.89 | 0.08 |
+| 1.0 | 5248.78 | 4.81 | 5310.45 | 15.66 | 1.17 | 0.10 |
+| 2.0 | 5251.17 | 9.34 | 5328.84 | 31.42 | 1.48 | 0.13 |
+| 3.0 | 5254.21 | 13.89 | 5346.88 | 47.17 | 1.76 | 0.15 |
+
+### Záver: menia swapy hodnotenie stratégie?
+
+- Variant so swapmi (reálne sadzby) zmenil testovací výnos z 0.89 % na 1.35 % (rozdiel 0.46 percentuálneho bodu) a Sharpe testu z 0.08 na 0.12.
+- Citlivostná analýza ukazuje OPAČNÝ smer, než by sa čakalo pri long-only stratégii: testovací výnos s rastúcim diferenciálom RASTIE (od 0.89 % pri long platí 0 % p.a. po 1.76 % pri long platí 3 % p.a.), lebo short strana diferenciál zarába a short expozícia v tejto stratégii prevažuje. Vyšší náklad na držanie pre long stranu teda výsledok nezhoršuje — ani pri 3 % p.a. nie je testovací výnos horší než referencia bez swapov.
+- Hodnotenie stratégie sa NEMENÍ: aj so swapmi je výsledok kladný, ale nie presvedčivý (Sharpe testu pod 0,5, profit factor pod 1,2). Swapy výsledok posunuli, ale nezmenili záver, že SMA crossover na EUR/USD v tejto podobe nefunguje.
+
 ## Obchody
 
 - Tréning: 101 obchodov

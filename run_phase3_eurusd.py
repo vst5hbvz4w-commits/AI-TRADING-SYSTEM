@@ -281,7 +281,7 @@ def _assessment(train_metrics: dict, test_metrics: dict) -> list[str]:
 
 
 def generate_report(config: dict, data_info: dict, train: dict, test: dict,
-                    boundary: dict | None) -> str:
+                    boundary: dict | None, swap_section: str | None = None) -> str:
     """Build the Markdown report.
 
     ``train`` / ``test`` are segment dicts from backtest_eurusd.split_segments
@@ -289,6 +289,10 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     limit_events, halted, halt_date, cross_boundary_trades,
     cross_boundary_detail, total_costs_eur).
     ``boundary`` is the boundary dict from run_backtest.
+    ``swap_section`` (optional Markdown) is inserted after the
+    assessment and before the trades section; it is used by the swap
+    variant runner (run_phase3_eurusd_swap.py). With None the report
+    is the reference report without swaps.
     """
     lines = []
     lines.append("# AI-TRADING-SYSTEM — Fáza 3: backtest EUR/USD")
@@ -532,6 +536,9 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
                  f"{_fmt(test['total_costs_eur'])} |")
     lines.append("")
     lines.extend(_assessment(train["metrics"], test["metrics"]))
+    if swap_section:
+        lines.append(swap_section)
+        lines.append("")
     lines.append("## Obchody")
     lines.append("")
     for label, part in (("Tréning", train), ("Test", test)):
@@ -590,22 +597,37 @@ def write_report(path: str, text: str) -> str:
     return path
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Phase 3: EUR/USD backtest")
-    here = os.path.dirname(os.path.abspath(__file__))
-    parser.add_argument(
-        "--config",
-        default=os.path.join(here, "config_phase3_eurusd.json"),
-        help="path to config_phase3_eurusd.json",
-    )
-    parser.add_argument(
-        "--output",
-        default=None,
-        help="optional path to write the Markdown report to",
-    )
-    args = parser.parse_args(argv)
+def swap_totals_by_segment(result: dict, boundary_date) -> tuple[float, float]:
+    """Total overnight financing (EUR) split into train / test by charge date.
 
-    config = load_config(args.config)
+    A swap leg charged at the close of date d belongs to the segment
+    containing d (train dates are < boundary_date). The leg charged
+    at the close of the last train day is therefore train: the
+    boundary equity (the test's starting equity) already contains it,
+    exactly like the unrealized P&L of a cross-boundary position.
+    """
+    legs = result.get("swap_legs") or []
+    train_total = sum(
+        float(leg["swap_eur"]) for leg in legs if leg["date"] < boundary_date
+    )
+    test_total = sum(
+        float(leg["swap_eur"]) for leg in legs if leg["date"] >= boundary_date
+    )
+    return train_total, test_total
+
+
+def run_pipeline(config: dict, swap_provider=None):
+    """Run the whole EUR/USD pipeline (load, indicators, backtest, split).
+
+    ``swap_provider`` (a ``swap.SwapProvider`` or None) is passed to
+    the engine; None means the reference run without overnight
+    financing. Returns ``(data_info, train, test, boundary, result)``
+    where train/test are the segment dicts with metrics and
+    total_costs_eur attached, plus ``swap_train_eur`` /
+    ``swap_test_eur`` (total overnight financing per segment, 0.0
+    without a provider).
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
     prices_path = resolve(config["prices_file"], here)
 
     # 1. EUR/USD history, cut to the tradable daily period FIRST, then
@@ -642,7 +664,10 @@ def main(argv=None) -> int:
     boundary_idx = max(1, min(boundary_idx, n_records - 1))
     initial = float(config["initial_capital_eur"])
 
-    result = run_backtest(data, config, initial, boundary_idx=boundary_idx)
+    result = run_backtest(
+        data, config, initial, boundary_idx=boundary_idx,
+        swap_provider=swap_provider,
+    )
     train, test = split_segments(result, boundary_idx)
 
     train["metrics"] = compute_metrics(
@@ -659,6 +684,10 @@ def main(argv=None) -> int:
     )
     train["total_costs_eur"] = total_costs_eur(train["trades"])
     test["total_costs_eur"] = total_costs_eur(test["trades"])
+    boundary_date = result["boundary"]["date"]
+    swap_train, swap_test = swap_totals_by_segment(result, boundary_date)
+    train["swap_total_eur"] = swap_train
+    test["swap_total_eur"] = swap_test
 
     data_info = {
         "start": str(data.index.min().date()),
@@ -673,8 +702,28 @@ def main(argv=None) -> int:
         "full_start": str(prices_all.index.min().date()),
         "full_end": str(prices_all.index.max().date()),
     }
+    return data_info, train, test, result["boundary"], result
 
-    text = generate_report(config, data_info, train, test, result["boundary"])
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Phase 3: EUR/USD backtest")
+    here = os.path.dirname(os.path.abspath(__file__))
+    parser.add_argument(
+        "--config",
+        default=os.path.join(here, "config_phase3_eurusd.json"),
+        help="path to config_phase3_eurusd.json",
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="optional path to write the Markdown report to",
+    )
+    args = parser.parse_args(argv)
+
+    config = load_config(args.config)
+    data_info, train, test, boundary, _result = run_pipeline(config)
+
+    text = generate_report(config, data_info, train, test, boundary)
     if args.output:
         write_report(args.output, text)
         print(f"Report written to {args.output}", file=sys.stderr)

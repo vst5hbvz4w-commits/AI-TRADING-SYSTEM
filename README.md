@@ -9,3 +9,5 @@ Long-only SMA(20)/SMA(50) crossover, stop-loss 1,5× ATR(14), riziko 0,25 %. Dá
 
 ## Fáza 3 — ďalšie stratégie
 Prvá stratégia: EUR/USD, long/short SMA(20)/SMA(50) crossover, rovnaké bezpečnostné pravidlá a metodika ako fáza 2, dáta od 1999-01-04 (euro existuje od 1. 1. 1999; staršie dáta sú syntetická rekonštrukcia). Výsledky: tréning 5 000 → 5 243,89 € (+4,88 %, 101 obchodov), test 5 243,89 → 5 290,61 € (+0,89 %, 53 obchodov) — kladné, ale nie presvedčivé (Sharpe testu 0,08, profit factor 1,10). Detail: `results/phase3_eurusd_report.md`.
+
+Doplnenie — náklady na držanie cez noc (swap): variant s reálnymi sadzbami (ECB deposit facility rate vs. effective federal funds rate, denné, 1999–2026) a citlivostná analýza (konštantný diferenciál, long platí 0/1/2/3 % p.a.). Swapy: tréning −18,46 €, test +24,11 €, spolu +5,65 €; test so swapmi 5 294,28 € (+1,35 %, Sharpe 0,12). Hodnotenie stratégie sa nemení — stále nie je presvedčivá. Detail je v novej sekcii reportu; model je v `swap.py`, beh v `run_phase3_eurusd_swap.py`.

@@ -120,6 +120,7 @@ from strategy_eurusd import (
     compute_stop_short,
     position_size_eur,
 )
+from swap import daily_swap_eur
 
 REQUIRED_COLUMNS = [
     "Open",
@@ -206,6 +207,7 @@ def run_backtest(
     initial_capital_eur: float,
     boundary_idx: int | None = None,
     long_only: bool = False,
+    swap_provider=None,
 ) -> dict:
     """Run ONE continuous backtest over ``df`` (date-sorted, indicators+signals).
 
@@ -215,6 +217,17 @@ def run_backtest(
     resets there. ``long_only=True`` reproduces the Phase 2 long-only
     behaviour exactly (short signals only exit a long position, never
     open a short); it exists for the cross-check against Phase 2.
+
+    ``swap_provider`` (a ``swap.SwapProvider`` or None) adds overnight
+    financing: for every night a position is held, the swap leg for
+    that night is added to the equity at the close of day i (only
+    while the position is still open after the halt check — a
+    halt-liquidated position pays no further financing). The swap
+    NEVER changes signals, entries or exits (those depend on price,
+    not on equity); it changes the equity, and therefore the size of
+    later positions and the limit evaluation. With
+    ``swap_provider=None`` (default) the run is byte-identical to the
+    reference run without swaps.
 
     Returns a dict with:
       - "equity": pd.Series of daily equity in EUR (one value per row).
@@ -278,7 +291,9 @@ def run_backtest(
     trades: list[dict] = []
     equity_values: list[float] = []
     limit_events: list[dict] = []
+    swap_legs: list[dict] = []
     realized_eur = 0.0
+    swap_total_eur = 0.0
     last_equity = float(initial_capital_eur)
     position = None  # dict(entry_price, stop, size_eur, direction, entry_date, entry_row)
     pending_exit = False
@@ -467,7 +482,12 @@ def run_backtest(
             )
         else:
             unrealized_eur = 0.0
-        equity = float(initial_capital_eur) + realized_eur + unrealized_eur
+        equity = (
+            float(initial_capital_eur)
+            + realized_eur
+            + unrealized_eur
+            + swap_total_eur
+        )
 
         # 4a. Max-drawdown limit (peak resets at the boundary).
         if equity > segment_peak:
@@ -496,10 +516,39 @@ def run_backtest(
                     "halt",
                     i,
                 )
-                equity = float(initial_capital_eur) + realized_eur
+                equity = (
+                    float(initial_capital_eur) + realized_eur + swap_total_eur
+                )
             segment_halted = True
             pending_exit = False
             pending_entry_dir = 0
+
+        # 4a2. Overnight financing (swap): charged at the close of day i
+        #     for the night i -> i+1, only while the position is still
+        #     open after the halt check above (a halt-liquidated
+        #     position pays no further financing). Added to the equity
+        #     before the signal evaluation and the daily-loss check
+        #     below, so later position sizes and the limits see it.
+        if swap_provider is not None and position is not None and i + 1 < n:
+            direction = int(position["direction"])
+            nights = int((dates[i + 1] - dates[i]).days)
+            r_eur, r_usd = swap_provider.rates_for(dates[i])
+            leg = daily_swap_eur(
+                direction, float(position["size_eur"]), r_eur, r_usd, nights
+            )
+            swap_total_eur += leg
+            equity += leg
+            swap_legs.append(
+                {
+                    "date": dates[i],
+                    "nights": nights,
+                    "direction": "long" if direction > 0 else "short",
+                    "size_eur": float(position["size_eur"]),
+                    "r_eur_pct": float(r_eur),
+                    "r_usd_pct": float(r_usd),
+                    "swap_eur": float(leg),
+                }
+            )
 
         # 4b. Signal evaluation at the close (blocked while halted).
         if not segment_halted:
@@ -547,14 +596,19 @@ def run_backtest(
             "end_of_data",
             n - 1,
         )
-        # Final equity after the forced close (no unrealized part left).
-        equity_values[-1] = float(initial_capital_eur) + realized_eur
+        # Final equity after the forced close (no unrealized part left;
+        # swap accrued so far stays in the account).
+        equity_values[-1] = (
+            float(initial_capital_eur) + realized_eur + swap_total_eur
+        )
 
     equity = pd.Series(equity_values, index=dates, name="equity_eur", dtype=float)
     trades_df = pd.DataFrame(trades, columns=TRADE_COLUMNS)
     return {
         "equity": equity,
         "trades": trades_df,
+        "swap_legs": swap_legs,
+        "swap_total_eur": float(swap_total_eur),
         "initial_capital_eur": float(initial_capital_eur),
         "boundary": boundary,
         "limit_events": limit_events,
