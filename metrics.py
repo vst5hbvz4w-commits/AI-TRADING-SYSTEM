@@ -4,9 +4,10 @@
 Performance metrics for a backtest, computed from the equity curve
 (in EUR, DatetimeIndex) and the closed trades.
 
-Annualization uses the REAL calendar time of the segment, not a fixed
-252 trading days per year:
-- years = (last_date - first_date).days / 365.25
+Annualization:
+- CAGR uses the REAL calendar time of the segment:
+  years = (last_date - first_date).days / 365.25.
+- Sharpe uses the standard 252 trading days per year (see below).
 - total_return_pct: (final - initial) / initial * 100.
 - cagr_pct: (final / initial) ** (1 / years) - 1; None when the equity
   curve has fewer than 2 points, years <= 0 or final equity <= 0.
@@ -15,21 +16,24 @@ Annualization uses the REAL calendar time of the segment, not a fixed
   no losses; 0.0 with no trades.
 - max_drawdown_pct: magnitude of the largest peak-to-trough fall of the
   equity curve, as a positive number (e.g. 8.5 means -8.5 %).
-- sharpe: the equity curve is first reindexed onto a REGULAR daily
-  calendar series (date_range freq='D', forward-fill — the account value
-  does not change on a non-trading day, because the position is held and
-  valued at the last close). Daily returns r_i are computed on that
-  calendar series and annualised with sqrt(365.25):
-  sharpe = (mean(r) - rf / 365.25) / std(r, ddof=1) * sqrt(365.25);
-  0.0 when there are fewer than 2 returns or std == 0. Irregular
-  observation intervals are NEVER annualised as if they were equal time
-  steps. The risk-free rate rf is annual (fraction, e.g. 0.0).
+- sharpe: computed from the per-observation returns of the (trading-day)
+  equity curve, r_i = equity[i] / equity[i-1] - 1, annualised with the
+  standard 252 trading days per year:
+  sharpe = (mean(r) - rf / 252) / std(r, ddof=1) * sqrt(252);
+  0.0 when there are fewer than 2 returns or std == 0. NO forward-fill
+  onto a calendar series and NO artificial daily returns are created:
+  the series used here is a consistent daily (trading-day) series, so
+  each observation is one real trading day. The risk-free rate rf is
+  annual (fraction, e.g. 0.0).
 - avg_win_eur / avg_loss_eur: mean P&L of winning / losing trades
   (avg_loss_eur is negative); 0.0 when the group is empty.
 - avg_holding_days: mean holding time in calendar days; 0.0 with no trades.
 - years: calendar years spanned by the equity curve.
-- n_returns: number of calendar daily returns (len(calendar series) - 1).
-- obs_per_year: 365.25 (one observation per calendar day).
+- n_returns: number of trading-day returns (len(equity) - 1).
+- obs_per_year: MEASURED number of observations per year
+  (n_returns / years) — a consistency check against the 252 trading
+  days per year used for the Sharpe annualization; it is NOT used as
+  the annualization factor.
 """
 
 from __future__ import annotations
@@ -39,27 +43,7 @@ import math
 import pandas as pd
 
 DAYS_PER_YEAR = 365.25
-
-
-def _calendar_daily_returns(equity: pd.Series) -> pd.Series:
-    """Daily returns on a REGULAR calendar series.
-
-    The equity curve is reindexed onto ``date_range(freq='D')`` from the
-    first to the last date and forward-filled: on a non-trading day the
-    account value is unchanged (the position is held and valued at the
-    last close), so the return of that day is 0. Returns are then the
-    day-to-day percentage changes of this regular series. This is what
-    makes the Sharpe annualization with sqrt(365.25) valid even when the
-    raw observations are irregularly spaced (quarterly early data,
-    weekends, holidays).
-    """
-    if len(equity) < 2:
-        return pd.Series(dtype=float)
-    cal_index = pd.date_range(
-        start=equity.index[0], end=equity.index[-1], freq="D"
-    )
-    cal_equity = equity.reindex(cal_index).ffill()
-    return cal_equity.pct_change().dropna()
+TRADING_DAYS_PER_YEAR = 252
 
 
 def compute_metrics(
@@ -85,16 +69,18 @@ def compute_metrics(
     else:
         cagr_pct = None
 
-    returns = _calendar_daily_returns(equity)
+    # Trading-day returns: one observation = one real trading day.
+    # No calendar reindexing, no forward-fill, no artificial returns.
+    returns = equity.pct_change().dropna()
     n_returns = len(returns)
-    obs_per_year = DAYS_PER_YEAR if n_returns > 0 else 0.0
+    obs_per_year = (n_returns / years) if years > 0 and n_returns > 0 else 0.0
     if n_returns >= 2:
         std = float(returns.std(ddof=1))
         if std > 0:
             sharpe = (
-                (float(returns.mean()) - risk_free_rate / DAYS_PER_YEAR)
+                (float(returns.mean()) - risk_free_rate / TRADING_DAYS_PER_YEAR)
                 / std
-                * math.sqrt(DAYS_PER_YEAR)
+                * math.sqrt(TRADING_DAYS_PER_YEAR)
             )
         else:
             sharpe = 0.0

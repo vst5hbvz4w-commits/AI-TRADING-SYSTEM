@@ -8,8 +8,9 @@ Run from the project root:
 Coverage, one class per fix:
   (1) backward as-of FX join: missing FX dates filled with the last
       PREVIOUS close, never a future one; max FX age enforced;
-  (2) Sharpe on a regular daily calendar series (forward-fill) instead
-      of per-observation annualization;
+  (2) Sharpe on trading-day returns with sqrt(252) annualization
+      (round-3 fix; the round-2 calendar forward-fill method is
+      superseded — no artificial daily returns are created);
   (3) cross-boundary trade P&L split at the boundary (test metrics only
       see the post-boundary part; pre + post == full P&L).
 """
@@ -141,11 +142,14 @@ class TestFix1AsofFxJoin(unittest.TestCase):
                          "2020-01-03")
 
 
-class TestFix2CalendarSharpe(unittest.TestCase):
+class TestFix2TradingDaySharpe(unittest.TestCase):
     def test_sharpe_on_irregular_intervals(self):
-        """(2) Equity with 1/30/90-day gaps: the calendar series has
-        (last-first).days+1 points and Sharpe is NOT the naive
-        per-observation annualization."""
+        """(2) Equity with 1/30/90-day gaps is NOT reindexed onto calendar
+        days: n_returns counts only the 3 real observations, obs_per_year
+        is the measured value, and Sharpe uses sqrt(252) on the 3
+        trading-day returns. NOTE (round 3): the round-2 calendar
+        forward-fill method is superseded — a 90-day gap must NOT
+        become 90 daily observations with invented zero returns."""
         equity = pd.Series(
             [100.0, 110.0, 105.0, 121.0],
             index=pd.to_datetime(
@@ -157,11 +161,18 @@ class TestFix2CalendarSharpe(unittest.TestCase):
             pd.DataFrame({"pnl_eur": [], "holding_days": []}),
             100.0,
         )
-        # Calendar series Jan 1 .. May 1 = 122 days -> 121 daily returns.
-        self.assertEqual(m["n_returns"], 121)
-        self.assertAlmostEqual(m["obs_per_year"], 365.25, places=2)
-        # Expected calendar returns: +10 % on Jan 2, -4.545 % on Feb 1,
-        # +15.238 % on May 1, 0 % on every other calendar day.
+        # Only 3 real returns exist; no calendar fill.
+        self.assertEqual(m["n_returns"], 3)
+        years = 121 / 365.25
+        self.assertAlmostEqual(m["obs_per_year"], 3 / years, places=2)
+        self.assertNotAlmostEqual(m["obs_per_year"], 365.25, places=1)
+        returns = [0.10, 105.0 / 110.0 - 1.0, 121.0 / 105.0 - 1.0]
+        mean = sum(returns) / 3
+        var = sum((r - mean) ** 2 for r in returns) / 2  # ddof=1
+        expected = (mean / math.sqrt(var)) * math.sqrt(252)
+        self.assertAlmostEqual(m["sharpe"], expected, places=2)
+        # The superseded calendar-ffill value (121 daily returns, 118 of
+        # them invented zeros, sqrt(365.25)) must be different.
         cal_returns = (
             [0.10]
             + [0.0] * 29
@@ -169,22 +180,13 @@ class TestFix2CalendarSharpe(unittest.TestCase):
             + [0.0] * 89
             + [121.0 / 105.0 - 1.0]
         )
-        self.assertEqual(len(cal_returns), 121)
-        mean = sum(cal_returns) / 121
-        var = sum((r - mean) ** 2 for r in cal_returns) / 120  # ddof=1
-        expected = (mean / math.sqrt(var)) * math.sqrt(365.25)
-        self.assertAlmostEqual(m["sharpe"], expected, places=2)
-        # Naive per-observation annualization (3 returns, obs/year =
-        # 3/(121/365.25)) must give a different number.
-        naive_returns = [0.10, 105.0 / 110.0 - 1.0, 121.0 / 105.0 - 1.0]
-        naive_mean = sum(naive_returns) / 3
-        naive_var = sum((r - naive_mean) ** 2 for r in naive_returns) / 2
-        naive_obs = 3 / (121 / 365.25)
-        naive = (naive_mean / math.sqrt(naive_var)) * math.sqrt(naive_obs)
-        self.assertNotAlmostEqual(m["sharpe"], naive, places=1)
+        cal_mean = sum(cal_returns) / 121
+        cal_var = sum((r - cal_mean) ** 2 for r in cal_returns) / 120
+        cal = (cal_mean / math.sqrt(cal_var)) * math.sqrt(365.25)
+        self.assertNotAlmostEqual(m["sharpe"], cal, places=1)
 
-    def test_sharpe_zero_when_no_variance_on_calendar_series(self):
-        """(2) Constant calendar returns -> std == 0 -> Sharpe 0.0."""
+    def test_sharpe_zero_when_no_variance(self):
+        """(2) Constant returns -> std == 0 -> Sharpe 0.0."""
         equity = pd.Series(
             [100.0, 110.0, 121.0],
             index=pd.bdate_range("2020-01-01", periods=3),

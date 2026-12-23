@@ -3,13 +3,17 @@
 
 Pipeline:
   1. Load config_phase2.json (all Phase 2 parameters).
-  2. Load the FULL spot XAU/USD daily OHLC history (all 15 404 rows from
-     1793) and the EUR/USD daily closes.
-  3. Compute indicators (SMA, ATR) and signals on the FULL XAU series,
-     before any FX join. (Indicators at day t use only data up to day t,
-     so computing them before the split introduces no lookahead; using
-     the full history means early indicators are not biased by rows that
-     the FX join later drops.)
+  2. Load the spot XAU/USD daily OHLC history and the EUR/USD daily
+     closes. Keep ONLY the consistent daily period: XAU rows with date
+     >= config["data_start_date"] (1970-01-01; see the frequency audit
+     in the report). Older data (quarterly 1793-1967, monthly 1968,
+     transitional 1969) is NOT used — not even for indicator warm-up.
+  3. Compute indicators (SMA, ATR) and signals on the DAILY series
+     only, before any FX join. (Indicators at day t use only data up to
+     day t, so computing them before the split introduces no lookahead.
+     SMA(20)/SMA(50)/ATR(14) are 20/50/14 trading-day observations of
+     the daily series; the first 50 rows are warm-up, SMA(50) is NaN
+     there and produces no signals.)
   4. Attach EUR/USD with a BACKWARD as-of join: each XAU date gets the
      last available PREVIOUS FX close (never a future one), at most
      max_fx_age_days old. XAU dates without a usable FX rate are dropped
@@ -36,6 +40,8 @@ import argparse
 import json
 import os
 import sys
+
+import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -66,7 +72,17 @@ REQUIRED_CONFIG_KEYS = [
     "max_drawdown_pct",
     "daily_loss_limit_pct",
     "max_fx_age_days",
+    "data_start_date",
 ]
+
+
+def filter_from_date(df: pd.DataFrame, start_date: str) -> pd.DataFrame:
+    """Keep only rows with date >= ``start_date`` (the daily-era cutoff).
+
+    Used to drop the pre-daily history (quarterly/monthly observations)
+    BEFORE any indicator is computed, so SMA/ATR see only trading days.
+    """
+    return df[df.index >= pd.Timestamp(str(start_date))].copy()
 
 
 def resolve(path: str, base: str) -> str:
@@ -102,9 +118,13 @@ def main(argv=None) -> int:
     prices_path = resolve(config["prices_file"], here)
     fx_path = resolve(config["fx_file"], here)
 
-    # 1. Full XAU history; indicators + signals BEFORE the FX join.
-    prices_full = load_prices(prices_path)
+    # 1. XAU history, cut to the consistent daily period FIRST, then
+    #    indicators + signals on the DAILY series only.
+    prices_all = load_prices(prices_path)
     fx = load_fx(fx_path)
+    n_xau_total = len(prices_all)
+    prices_full = filter_from_date(prices_all, str(config["data_start_date"]))
+    n_dropped_cutoff = n_xau_total - len(prices_full)
     prices_full = add_indicators(
         prices_full,
         sma_fast=int(config["sma_fast"]),
@@ -114,6 +134,7 @@ def main(argv=None) -> int:
     prices_full = generate_signals(
         prices_full, fast_col="sma_fast", slow_col="sma_slow"
     )
+    first_sma50 = prices_full["sma_slow"].first_valid_index()
 
     # 2. Backward as-of FX join (last PREVIOUS close, max age enforced).
     data, fx_stats = merge_prices_fx_asof(
@@ -121,9 +142,11 @@ def main(argv=None) -> int:
     )
     n_records = len(data)
     print(
-        f"Loaded {len(prices_full)} XAU rows "
-        f"({prices_full.index.min().date()} to "
-        f"{prices_full.index.max().date()}), joined {n_records} rows "
+        f"Loaded {n_xau_total} XAU rows "
+        f"({prices_all.index.min().date()} to "
+        f"{prices_all.index.max().date()}), kept {len(prices_full)} rows "
+        f"from {config['data_start_date']} (dropped {n_dropped_cutoff} "
+        f"pre-daily rows), joined {n_records} rows "
         f"({data.index.min().date()} to {data.index.max().date()}); "
         f"dropped no-FX={fx_stats['dropped_no_fx']}, "
         f"stale-FX={fx_stats['dropped_stale_fx']}, "
@@ -155,8 +178,14 @@ def main(argv=None) -> int:
         "start": str(data.index.min().date()),
         "end": str(data.index.max().date()),
         "n_records": n_records,
-        "full_xau_start": str(prices_full.index.min().date()),
-        "full_xau_end": str(prices_full.index.max().date()),
+        "data_start_date": str(config["data_start_date"]),
+        "xau_rows_total": int(n_xau_total),
+        "xau_rows_before_cutoff": int(n_dropped_cutoff),
+        "warmup_first_sma50": (
+            str(first_sma50.date()) if first_sma50 is not None else "n/a"
+        ),
+        "full_xau_start": str(prices_all.index.min().date()),
+        "full_xau_end": str(prices_all.index.max().date()),
         "full_xau_rows": int(len(prices_full)),
         "fx_start": str(fx.index.min().date()),
         "fx_end": str(fx.index.max().date()),

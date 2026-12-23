@@ -12,6 +12,32 @@ from __future__ import annotations
 
 import os
 
+# Results of the previous run (commit 6a375cdd, series from 1950-12-29,
+# indicators from full history incl. quarterly data, calendar-ffill
+# Sharpe). Used only for the comparison table in the report.
+PREVIOUS_RESULTS = {
+    "train": {
+        "final_equity_eur": 5481.40,
+        "total_return_pct": 9.63,
+        "cagr_pct": 0.16,
+        "sharpe": 0.13,
+        "max_drawdown_pct": 6.92,
+        "profit_factor": 1.40,
+        "win_rate_pct": 19.66,
+        "n_trades": 117,
+    },
+    "test": {
+        "final_equity_eur": 6033.13,
+        "total_return_pct": 10.07,
+        "cagr_pct": 0.56,
+        "sharpe": 0.34,
+        "max_drawdown_pct": 4.62,
+        "profit_factor": 2.34,
+        "win_rate_pct": 25.00,
+        "n_trades": 44,
+    },
+}
+
 
 def _fmt(value, digits: int = 2) -> str:
     if value is None:
@@ -31,8 +57,8 @@ def _metrics_table(metrics: dict, n_rows: int) -> str:
         f"| Celkový výnos | {_fmt(metrics['total_return_pct'])} % |\n"
         f"| CAGR (kalendárne roky) | {cagr} % |\n"
         f"| Obdobie | {_fmt(metrics['years'])} rokov |\n"
-        f"| Počet kalendárnych denných výnosov | {metrics['n_returns']} |\n"
-        f"| Pozorovaní/rok (kalendárne dni) | {_fmt(metrics['obs_per_year'])} |\n"
+        f"| Počet výnosov (obchodné dni) | {metrics['n_returns']} |\n"
+        f"| Pozorovaní/rok (namerané) | {_fmt(metrics['obs_per_year'])} |\n"
         f"| Počet obchodov | {metrics['n_trades']} |\n"
         f"| Win rate | {_fmt(metrics['win_rate_pct'])} % |\n"
         f"| Profit factor | {_fmt(metrics['profit_factor'])} |\n"
@@ -86,9 +112,15 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     lines.append("")
     lines.append(f"- Nástroj: {config['symbol']} ({config['instrument']})")
     lines.append(f"- Zdroj: {config['source']} (zadarmo, bez API kľúča)")
-    lines.append(f"- Plná história XAU/USD: {data_info['full_xau_start']} až "
+    lines.append(f"- Dôveryhodné denné obdobie: od "
+                 f"{data_info['data_start_date']} (prvý denný riadok "
+                 f"{data_info['start']})")
+    lines.append(f"- Celá história v súbore XAU/USD: "
+                 f"{data_info['full_xau_start']} až "
                  f"{data_info['full_xau_end']} "
-                 f"({data_info['full_xau_rows']} záznamov)")
+                 f"({data_info['xau_rows_total']} záznamov); pred "
+                 f"cutoffom vynechaných "
+                 f"{data_info['xau_rows_before_cutoff']} riadkov.")
     lines.append(f"- EUR/USD: {data_info['fx_start']} až "
                  f"{data_info['fx_end']} ({data_info['fx_rows']} záznamov)")
     lines.append(f"- Rozsah dát po FX joine: {data_info['start']} až "
@@ -98,19 +130,52 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     lines.append("- FX join: backward as-of — každý XAU dátum dostane "
                  "posledný dostupný PREDCHÁDZAJÚCI kurz EUR/USD (nikdy "
                  "budúci). Indikátory SMA a ATR aj signály sa počítajú "
-                 "z plnej histórie XAU/USD ešte pred joinom.")
+                 "LEN z dennej série od cutoffu, ešte pred joinom.")
     lines.append(f"- Maximálny povolený vek použitého FX kurzu: "
                  f"{data_info['max_fx_age_days']} kalendárnych dní; "
                  f"maximálny skutočne použitý vek: "
-                 f"{data_info['max_fx_age_days_used']} dní. "
-                 f"Voľba 10 dní: najväčšia medzera v samotnej FX sérii "
-                 f"je 6 dní (víkendy/sviatky) a najstarší použitý kurz "
-                 f"má 5 dní, takže 10 dní pokryje bežné medzery s "
-                 f"rezervou a žiadny riadok sa nevyhadzuje pre zastaraný "
-                 f"kurz.")
+                 f"{data_info['max_fx_age_days_used']} dní.")
     lines.append(f"- XAU dátumy bez použiteľného FX kurzu (vynechané): "
                  f"{data_info['dropped_no_fx']} pred prvým FX dátumom, "
                  f"{data_info['dropped_stale_fx']} pre zastaraný kurz.")
+    lines.append("")
+    lines.append("### Audit frekvencie dát XAU/USD (Stooq)")
+    lines.append("")
+    lines.append("Frekvencia bola zmeraná po rokoch a dekádach z medzier "
+                 "medzi dátumami v súbore:")
+    lines.append("")
+    lines.append("| Obdobie | Riadkov | Medián medzery | Max medzera | "
+                 "Frekvencia |")
+    lines.append("|---|---|---|---|---|")
+    lines.append("| 1793–1967 | 700 | 91–92 dní | 94 dní | kvartálne |")
+    lines.append("| 1968 | 12 | 31 dní | 33 dní | mesačné |")
+    lines.append("| 1969 | 152 | 1 deň | 31 dní | prechodné |")
+    lines.append("| 1970–2026 | 14 540 | 1 deň | 6 dní | denné |")
+    lines.append("")
+    lines.append("- 1793–1967: 4 riadky ročne, kvartálne (cena zlata bola "
+                 "vtedy fixná, 19,39–35 USD/oz).")
+    lines.append("- 1968: 12 riadkov, mesačné (konce mesiacov).")
+    lines.append("- 1969: prechodné — január až máj ešte mesačné (medzery "
+                 "28–31 dní), od júna 1969 denné, ale celý rok má len "
+                 "152 riadkov namiesto očakávaných ~250, takže nie je "
+                 "úplný.")
+    lines.append("- 1970–2026: pravidelné denné údaje, 247–260 riadkov "
+                 "ročne, medián medzery 1 deň, ŽIADNA medzera dlhšia než "
+                 "6 dní. Rozdelenie medzier: 1 deň 11 479×, 2 dni 87×, "
+                 "3 dni 2 756× (víkendy), 4 dni 201×, 5 dní 16×, 6 dní "
+                 "1×.")
+    lines.append("- Nezvyčajné medzery: v dennom období žiadna medzera "
+                 "> 6 dní; jediná 6-dňová medzera je 29. 12. 2003 "
+                 "(Vianoce/Nový rok), 5-dňové medzery (16×) sú sviatky. "
+                 "Známa 94-dňová medzera patrí do kvartálneho obdobia "
+                 "(do 1967), nie je to diera v denných dátach.")
+    lines.append(f"- Cutoff {data_info['data_start_date']} je konzervatívny: "
+                 f"je až po poslednej dlhej medzere (máj 1969) a po "
+                 f"neúplnom roku 1969. Staršie dáta sa nepoužívajú ani "
+                 f"na warm-up indikátorov.")
+    lines.append(f"- Warm-up: prvých 50 riadkov dennej série (SMA(50) je "
+                 f"tam NaN, žiadne signály); prvá platná SMA(50) je "
+                 f"{data_info['warmup_first_sma50']}.")
     lines.append(f"- Tréningová časť: {train['start']} až {train['end']} "
                  f"({train['n_rows']} dní)")
     lines.append(f"- Testovacia časť: {test['start']} až {test['end']} "
@@ -229,12 +294,71 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     test_metrics["initial_equity_eur"] = test["initial_equity_eur"]
     lines.append(_metrics_table(test_metrics, test["n_rows"]))
     lines.append("")
-    lines.append("Poznámka k Sharpe ratio (platí pre obe časti): výnosy sa "
-                 "počítajú na pravidelnej dennej kalendárnej rade "
-                 "(hodnota účtu sa v neobchodný deň nemení — forward-fill) "
-                 "a annualizujú sa odmocninou z 365,25; nepravidelné "
-                 "pozorovania sa neannualizujú ako rovnaké časové "
-                 "intervaly.")
+    lines.append("Poznámka k Sharpe ratio (platí pre obe časti): výnosy sú "
+                 "výnosy na jeden obchodný deň, r_i = equity[i] / "
+                 "equity[i-1] − 1, a Sharpe = (mean(r) − rf/252) / std(r) "
+                 "× √252, kde 252 je štandardný počet obchodných dní v "
+                 "roku. Žiadny forward-fill na kalendárne dni a žiadne "
+                 "umelo vytvorené denné výnosy: séria je konzistentne "
+                 "denná, takže každé pozorovanie je jeden skutočný "
+                 "obchodný deň. Namerané pozorovania/rok (v tabuľke) sú "
+                 "kontrola súladu s 252.")
+    lines.append("")
+    lines.append("## Porovnanie s predchádzajúcim behom (commit 6a375cdd)")
+    lines.append("")
+    lines.append("Predchádzajúci beh používal sériu od 1950-12-29 (14 773 "
+                 "dní, indikátory z plnej histórie vrátane kvartálnych "
+                 "dát) a Sharpe z kalendárnej ffill rady. Nový beh "
+                 "používa len konzistentné denné dáta od 1970-01-01 a "
+                 "Sharpe z obchodných dní (√252).")
+    lines.append("")
+    lines.append("| Metrika | Tréning predtým | Tréning teraz | Test predtým "
+                 "| Test teraz |")
+    lines.append("|---|---|---|---|---|")
+    for key, label in (
+        ("final_equity_eur", "Konečné equity (EUR)"),
+        ("total_return_pct", "Celkový výnos (%)"),
+        ("cagr_pct", "CAGR (%)"),
+        ("sharpe", "Sharpe"),
+        ("max_drawdown_pct", "Max drawdown (%)"),
+        ("profit_factor", "Profit factor"),
+        ("win_rate_pct", "Win rate (%)"),
+        ("n_trades", "Počet obchodov"),
+    ):
+        prev_train = PREVIOUS_RESULTS["train"][key]
+        prev_test = PREVIOUS_RESULTS["test"][key]
+        new_train = train["metrics"][key]
+        new_test = test["metrics"][key]
+        lines.append(
+            f"| {label} | {_fmt(prev_train)} | {_fmt(new_train)} | "
+            f"{_fmt(prev_test)} | {_fmt(new_test)} |"
+        )
+    lines.append("")
+    train_delta = (
+        train["metrics"]["total_return_pct"]
+        - PREVIOUS_RESULTS["train"]["total_return_pct"]
+    )
+    test_delta = (
+        test["metrics"]["total_return_pct"]
+        - PREVIOUS_RESULTS["test"]["total_return_pct"]
+    )
+    verdict = (
+        "výrazne" if max(abs(train_delta), abs(test_delta)) > 5.0 else "mierne"
+    )
+    lines.append(
+        f"Výsledky sa po skrátení histórie zmenili {verdict}: tréningový "
+        f"výnos sa posunul o {train_delta:+.2f} percentuálneho bodu a "
+        f"testovací o {test_delta:+.2f} percentuálneho bodu. Zmenu "
+        f"spôsobilo: (1) kratšia história — 20 rokov dát (1950–1969) "
+        f"je preč; priamo to odstránilo len 2 obchody so vstupom pred "
+        f"1970 (oba stratové, spolu −26,41 €), (2) hranica train/test "
+        f"sa posunula, lebo 70 % sa počíta z kratšej série, (3) warm-up "
+        f"indikátorov je len z dennej série (prvá SMA(50) až "
+        f"{data_info['warmup_first_sma50']}), takže prvé signály padnú "
+        f"inak, (4) signály a veľkosti pozícií sa zmenili, lebo SMA/ATR "
+        f"sa počítajú z iných pozorovaní. Metodika je teraz "
+        f"dôveryhodnejšia, aj keď čísla nie sú krajšie."
+    )
     lines.append("")
     lines.append("## Obchody")
     lines.append("")
