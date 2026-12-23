@@ -387,7 +387,7 @@ acae1914), `results/phase3_eurusd_meanreversion_report.md`
 
 | Metrika (test 2018–2026, so swapmi) | SMA | Mean reversion | Donchian |
 |---|---|---|---|
-| Počiatočné equity testu (EUR) | 5 243,89 | 4 741,32 | 5 276,43 |
+| Počiatočné equity testu (EUR) | 5 223,60 | 4 741,32 | 5 276,43 |
 | Konečné equity (EUR) | 5 294,28 | 4 826,05 | 5 175,33 |
 | Celkový výnos (%) | +1,35 | +1,79 | −1,92 |
 | Sharpe | 0,12 | 0,20 | −0,19 |
@@ -413,8 +413,28 @@ acae1914), `results/phase3_eurusd_meanreversion_report.md`
 > 5 000 €.
 
 Pre úplnosť — celé obdobie 1999–2026 (so swapmi):
-SMA 5 223,60 → 5 294,28 €; mean reversion 5 000 →
+SMA 5 000 → 5 294,28 €; mean reversion 5 000 →
 4 826,05 €; Donchian 5 000 → 5 175,33 €.
+
+> **Oprava po nezávislej kontrole súhrnu (23. decembra 2026):**
+> kontrola našla v porovnávacej tabuľke jednu chybu —
+> počiatočné equity testu SMA so swapmi bolo uvedené
+> 5 243,89 € (to je konečné equity tréningu BEZ swapov),
+> správne je **5 223,60 €** (konečné equity tréningu SO
+> swapmi, zdroj: `results/phase3_eurusd_report.md`,
+> riadok 221). Výnos testu +1,35 % bol uvedený správne
+> (5 294,28 / 5 223,60 − 1 = +1,35 %); chybná bola len
+> bunka počiatočného equity. Pri oprave bola nájdená
+> a opravená aj druhá chyba rovnakého druhu v riadku
+> pod tabuľkou: celé obdobie SMA so swapmi bolo uvedené
+> „5 223,60 → 5 294,28 €", správne je
+> **„5 000 → 5 294,28 €"** (počiatočný kapitál 5 000 €).
+> Po oprave boli všetky čísla porovnávacej tabuľky
+> znovu skontrolované proti zdrojovým reportom:
+> výnosy (+1,35 % / +1,79 % / −1,92 %) sedia s opravenými
+> počiatočnými equity. Pôvodná kontrola čísel pri tvorbe
+> súhrnu (20 hodnôt, 0 nezrovnalostí) túto chybu
+> nezachytila, lebo porovnávala len konečné equity.
 
 ## 7. Záver fázy 3
 
