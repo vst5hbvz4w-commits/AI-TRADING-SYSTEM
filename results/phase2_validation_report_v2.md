@@ -8,7 +8,7 @@ riziko 0,25 % na obchod, kapitál 5 000 €, náklady spread 0,35 USD,
 sklz 0,10 USD, komisia 0. Hranica train/test: 2010-02-02
 (70 % / 30 % podľa počtu riadkov).
 
-**VERZIA 2 tohto reportu (oprava permutačného modelu).** Pôvodný report `results/phase2_validation_report.md` (commit 96792a92) zostáva nedotknutý. Táto verzia mení LEN permutačný nulový model v časti 7 (7c, 7e, 7f) a rozhodovaciu tabuľku: pôvodný test bol PODMIENENÝ (losoval do 10 000 platných behov a zahodil 57,7 % pokusov), nový test je NEPODMIENENÝ (presne 10 000 pokusov, 0 zahodených). Všetky ostatné čísla, verdikty a časti sú prevzaté z v1 reportu bez zmeny. Nový commit: (doplní sa po pushnutí na GitHub).
+**VERZIA 2 tohto reportu (oprava permutačného modelu).** Pôvodný report `results/phase2_validation_report.md` (commit 96792a92) zostáva nedotknutý. Táto verzia mení LEN permutačný nulový model v časti 7 (7c, 7e, 7f) a rozhodovaciu tabuľku: pôvodný test bol PODMIENENÝ (losoval do 10 000 platných behov a zahodil 57,7 % pokusov), nový test je NEPODMIENENÝ (presne 10 000 pokusov, 0 zahodených). Všetky ostatné čísla, verdikty a časti sú prevzaté z v1 reportu bez zmeny. Nový commit: `18729a89` (oprava permutačného modelu; report v2).
 
 ## Rozhodnutie
 
