@@ -72,13 +72,13 @@ Kľúčové čísla, na ktorých verdikt stojí:
 - **p_adj (Bonferroni, N = 4) = 0,2956** (N = 7: 0,5172) —
   kritérium 7e NESPLNENÉ.
 - **7c a 7f = NEDOSTATOČNÉ DÔKAZY** (p ≥ 0,05 pri sile 0,35 < 0,8).
-- **Buy & Hold na teste +321,97 %** (5 534,39 → 23 353,58 €,
+- **Buy & Hold na teste +321,97 %** (5 534,39 → 23 353,59 €,
   Sharpe 0,60) **oproti stratégii +10,17 %** (Sharpe 0,34);
   denný benchmark s rovnakou expozíciou +7,89 % (Sharpe 0,60).
 - **Test stojí na troch obchodoch: 61,58 % zisku testu**; bez
   nich by test bol −0,65 %. Dekáda 1970–1979 tvorí 50,7 %
   z celkového hrubého zisku.
-- **LBMA referencia nie je dostupná z ničoho** (FRED séria
+- **Bezplatná verejne dostupná LBMA referencia nebola nájdená; historické údaje sú dostupné cez licencovaný prístup** (FRED séria
   zrušená 2022; LBMA dáta len s licenciou; World Gold Council
   ich odstránil 18. marca 2025) — kritériá 2a/2b/2c sú bez
   dôkazov.
