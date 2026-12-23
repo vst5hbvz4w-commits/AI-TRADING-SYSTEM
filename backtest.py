@@ -57,6 +57,11 @@ Safety limits (values from Phase 1, per segment, peak reset at boundary):
   previous close is <= -1 %, an event is recorded and no new entries are
   allowed on the next day (an open position stays open). A drawdown halt
   takes priority over the pause.
+  The daily-loss rule is a PAUSE ON NEW ENTRIES, not a guaranteed maximum
+  daily loss: the loss is only detected at the close, a gap or an open
+  position can lose more than 1 % in a single day, and the pause does not
+  close open positions. The implementation therefore does NOT guarantee a
+  maximum daily loss of 1 %.
 """
 
 from __future__ import annotations
@@ -138,7 +143,13 @@ def run_backtest(
       - "initial_capital_eur": the starting capital.
       - "boundary": None, or a dict with index, date, equity (equity at the
         end of the last train day), position (open position crossing the
-        boundary, or None) and halted_before (was train halted at the end).
+        boundary, or None), halted_before (was train halted at the end),
+        last_train_date, and — when a position is open at the boundary —
+        liquidation_price (liquidation price at the last train close),
+        boundary_close, boundary_eurusd, unrealized_eur and unrealized_usd
+        (the position's unrealized P&L at the boundary, i.e. the part of
+        its P&L that belongs to the train side; split_segments uses it to
+        split a cross-boundary trade).
       - "limit_events": list of dicts {segment, date, kind, ...} with kind
         'max_drawdown' or 'daily_loss'.
     """
@@ -233,7 +244,36 @@ def run_backtest(
                 "equity": float(equity_values[i - 1]),
                 "position": dict(position) if position is not None else None,
                 "halted_before": bool(segment_halted),
+                "last_train_date": dates[i - 1],
+                "liquidation_price": None,
+                "boundary_close": None,
+                "boundary_eurusd": None,
+                "unrealized_eur": None,
+                "unrealized_usd": None,
             }
+            if position is not None:
+                # Liquidation value of the open position at the close of
+                # the last train day (same formula as the equity curve):
+                # this is the part of the trade's P&L that belongs to the
+                # TRAIN side of the boundary. The test side gets the rest
+                # (see split_segments).
+                b_close = float(closes[i - 1])
+                b_fx = float(eurusd[i - 1])
+                liq_price = b_close - spread / 2.0 - slippage
+                boundary["liquidation_price"] = float(liq_price)
+                boundary["boundary_close"] = b_close
+                boundary["boundary_eurusd"] = b_fx
+                boundary["unrealized_eur"] = float(
+                    (liq_price - position["entry_price"])
+                    * position["size_oz"]
+                    / b_fx
+                    - 2.0 * commission / b_fx
+                )
+                boundary["unrealized_usd"] = float(
+                    (liq_price - position["entry_price"])
+                    * position["size_oz"]
+                    - 2.0 * commission
+                )
             segment_peak = float(equity_values[i - 1])
             segment_halted = False
             pause_row = None
@@ -382,8 +422,15 @@ def split_segments(result: dict, boundary_idx: int) -> tuple[dict, dict]:
     test return and the test drawdown are measured from the boundary
     equity; test initial equity == train final equity by construction.
     Trades are assigned by exit date; a trade opened in train and closed
-    in test belongs to the test and is listed under ``cross_boundary``.
-    Limit events are split by their date.
+    in test belongs to the test. Its P&L is SPLIT at the boundary: the
+    part before the boundary is already inside the test's starting equity
+    (as the position's unrealized liquidation value at the last train
+    close), so the test trade row carries only the part AFTER the boundary
+    (entry_date = first test day, entry_price = liquidation price at the
+    boundary). The full trade with its split (full / pre-boundary / post-
+    boundary P&L, in EUR and USD) is returned separately as
+    ``cross_boundary_detail`` for the report. pre + post == full, in both
+    currencies. Limit events are split by their date.
     """
     equity = result["equity"]
     trades = result["trades"]
@@ -411,11 +458,49 @@ def split_segments(result: dict, boundary_idx: int) -> tuple[dict, dict]:
     if len(trades):
         train_trades = trades[trades["exit_date"] < boundary_date].copy()
         test_trades = trades[trades["exit_date"] >= boundary_date].copy()
-        cross = test_trades[test_trades["cross_boundary"]].copy()
     else:
         train_trades = trades.copy()
         test_trades = trades.copy()
-        cross = trades.copy()
+
+    # Split a cross-boundary trade's P&L at the boundary so the test
+    # segment's metrics only see the part after the boundary.
+    cross_detail: list[dict] = []
+    if len(test_trades) and boundary.get("liquidation_price") is not None:
+        cross_idx = test_trades.index[test_trades["cross_boundary"]]
+        for j in cross_idx:
+            orig = trades.loc[j]
+            post_eur = float(orig["pnl_eur"]) - float(boundary["unrealized_eur"])
+            post_usd = float(orig["pnl_usd"]) - float(boundary["unrealized_usd"])
+            test_trades.loc[j, "entry_date"] = boundary_date
+            test_trades.loc[j, "entry_price"] = float(
+                boundary["liquidation_price"]
+            )
+            test_trades.loc[j, "pnl_eur"] = post_eur
+            test_trades.loc[j, "pnl_usd"] = post_usd
+            test_trades.loc[j, "holding_days"] = int(
+                (orig["exit_date"] - boundary_date).days
+            )
+            cross_detail.append(
+                {
+                    "entry_date": orig["entry_date"],
+                    "exit_date": orig["exit_date"],
+                    "entry_price": float(orig["entry_price"]),
+                    "exit_price": float(orig["exit_price"]),
+                    "size_oz": float(orig["size_oz"]),
+                    "exit_reason": orig["exit_reason"],
+                    "pnl_eur_full": float(orig["pnl_eur"]),
+                    "pnl_eur_pre": float(boundary["unrealized_eur"]),
+                    "pnl_eur_post": post_eur,
+                    "pnl_usd_full": float(orig["pnl_usd"]),
+                    "pnl_usd_pre": float(boundary["unrealized_usd"]),
+                    "pnl_usd_post": post_usd,
+                }
+            )
+
+    if len(test_trades):
+        cross = test_trades[test_trades["cross_boundary"]].copy()
+    else:
+        cross = test_trades.copy()
 
     train_events = [
         e for e in result["limit_events"] if e["segment"] == "train"
@@ -444,6 +529,7 @@ def split_segments(result: dict, boundary_idx: int) -> tuple[dict, dict]:
         "halted": train_halted,
         "halt_date": train_halt_date,
         "cross_boundary_trades": cross,
+        "cross_boundary_detail": cross_detail,
     }
     test = {
         "equity": test_equity,
@@ -456,5 +542,6 @@ def split_segments(result: dict, boundary_idx: int) -> tuple[dict, dict]:
         "halted": test_halted,
         "halt_date": test_halt_date,
         "cross_boundary_trades": cross,
+        "cross_boundary_detail": cross_detail,
     }
     return train, test

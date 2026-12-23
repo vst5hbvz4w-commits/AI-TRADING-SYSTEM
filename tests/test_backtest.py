@@ -282,6 +282,9 @@ class TestLoader(unittest.TestCase):
                 load_prices(path)
 
     def test_load_fx_and_merge(self):
+        """As-of FX join: a price date without its own FX row gets the
+        last PREVIOUS close; no price date is dropped while a prior FX
+        close exists."""
         with tempfile.TemporaryDirectory() as tmp:
             prices = self._write_csv(
                 tmp, "p.csv",
@@ -295,8 +298,8 @@ class TestLoader(unittest.TestCase):
                 "Date,Close\n2020-01-01,1.10\n2020-01-02,1.11\n",
             )
             merged = load_data(prices, fx)
-            self.assertEqual(len(merged), 2)  # 2020-01-03 has no FX row
-            self.assertEqual(list(merged["eurusd"]), [1.10, 1.11])
+            self.assertEqual(len(merged), 3)  # 2020-01-03 keeps 1.11
+            self.assertEqual(list(merged["eurusd"]), [1.10, 1.11, 1.11])
             fx_df = load_fx(fx)
             self.assertEqual(list(fx_df.columns), ["eurusd"])
 

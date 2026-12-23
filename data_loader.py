@@ -89,6 +89,11 @@ def merge_prices_fx(prices: pd.DataFrame, fx: pd.DataFrame) -> pd.DataFrame:
 
     Only dates present in both series are kept (sorted ascending). Callers
     can compare len() before/after to see how many dates were dropped.
+
+    NOTE: superseded by :func:`merge_prices_fx_asof` — the inner join drops
+    price bars whose date has no FX row (e.g. weekends/holidays) and, more
+    importantly, it drops XAU dates before any indicator is computed, which
+    biases SMA/ATR. Kept for compatibility; the pipeline does NOT use it.
     """
     merged = prices.join(fx, how="inner")
     if merged.empty:
@@ -96,8 +101,75 @@ def merge_prices_fx(prices: pd.DataFrame, fx: pd.DataFrame) -> pd.DataFrame:
     return merged.sort_index()
 
 
-def load_data(prices_path: str, fx_path: str) -> pd.DataFrame:
-    """Load and merge price and FX data. See load_prices / load_fx / merge."""
+def merge_prices_fx_asof(
+    prices: pd.DataFrame, fx: pd.DataFrame, max_age_days: int = 10
+) -> tuple[pd.DataFrame, dict]:
+    """Backward as-of join of EUR/USD closes onto price bars.
+
+    For every price date, use the LAST available PREVIOUS FX close (never a
+    future one). A price date is dropped when no usable FX rate exists:
+    either it is before the first FX date (``dropped_no_fx``) or the last
+    prior FX close is older than ``max_age_days`` calendar days
+    (``dropped_stale_fx``). All other left columns are preserved, so the
+    function can be applied to a frame that already carries indicators and
+    signals.
+
+    Returns ``(merged, stats)`` where ``merged`` is indexed by the price
+    date and carries the audit columns ``fx_date`` (date of the FX close
+    actually used) and ``fx_age_days`` (its age in calendar days), and
+    ``stats`` holds ``n_rows``, ``dropped_no_fx``, ``dropped_stale_fx``,
+    ``max_fx_age_days_used`` and ``max_fx_age_days``.
+    """
+    if max_age_days is None or int(max_age_days) < 0:
+        raise ValueError("max_age_days must be a non-negative number of days")
+    if prices.empty or fx.empty:
+        raise ValueError("merge: empty prices or FX frame")
+    prices = prices.sort_index()
+    fx = fx.sort_index()
+
+    left = prices.rename_axis("Date").reset_index()
+    right = fx.rename_axis("Date").reset_index().rename(
+        columns={"Date": "fx_date"}
+    )
+    merged = pd.merge_asof(
+        left,
+        right,
+        left_on="Date",
+        right_on="fx_date",
+        direction="backward",
+        tolerance=pd.Timedelta(days=int(max_age_days)),
+    )
+
+    fx_first = fx.index.min()
+    n_no_fx = int((merged["Date"] < fx_first).sum())
+    n_missing = int(merged["eurusd"].isna().sum())
+    n_stale = n_missing - n_no_fx
+    merged["fx_age_days"] = (merged["Date"] - merged["fx_date"]).dt.days
+
+    kept = merged.dropna(subset=["eurusd"]).copy()
+    if kept.empty:
+        raise ValueError("merge: no price rows with a usable FX rate")
+    max_used = int(kept["fx_age_days"].max())
+    kept["fx_age_days"] = kept["fx_age_days"].astype(int)
+    kept = kept.set_index("Date").sort_index()
+    kept.index.name = "Date"
+
+    stats = {
+        "n_rows": int(len(kept)),
+        "dropped_no_fx": n_no_fx,
+        "dropped_stale_fx": n_stale,
+        "max_fx_age_days_used": max_used,
+        "max_fx_age_days": int(max_age_days),
+    }
+    return kept, stats
+
+
+def load_data(prices_path: str, fx_path: str, max_age_days: int = 10) -> pd.DataFrame:
+    """Load and merge price and FX data (backward as-of FX join).
+
+    See load_prices / load_fx / merge_prices_fx_asof.
+    """
     prices = load_prices(prices_path)
     fx = load_fx(fx_path)
-    return merge_prices_fx(prices, fx)
+    merged, _stats = merge_prices_fx_asof(prices, fx, max_age_days=max_age_days)
+    return merged

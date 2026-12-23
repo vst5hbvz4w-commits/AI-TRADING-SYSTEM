@@ -3,18 +3,27 @@
 
 Pipeline:
   1. Load config_phase2.json (all Phase 2 parameters).
-  2. Load spot XAU/USD daily OHLC + EUR/USD daily closes, merge by date.
-  3. Compute indicators (SMA, ATR) on the FULL series, then signals.
-     (Indicators at day t use only data up to day t, so computing them
-     before the split introduces no lookahead.)
-  4. ONE continuous backtest over the whole series with boundary_idx =
+  2. Load the FULL spot XAU/USD daily OHLC history (all 15 404 rows from
+     1793) and the EUR/USD daily closes.
+  3. Compute indicators (SMA, ATR) and signals on the FULL XAU series,
+     before any FX join. (Indicators at day t use only data up to day t,
+     so computing them before the split introduces no lookahead; using
+     the full history means early indicators are not biased by rows that
+     the FX join later drops.)
+  4. Attach EUR/USD with a BACKWARD as-of join: each XAU date gets the
+     last available PREVIOUS FX close (never a future one), at most
+     max_fx_age_days old. XAU dates without a usable FX rate are dropped
+     and counted. The backtest then runs on the joined subset.
+  5. ONE continuous backtest over the joined series with boundary_idx =
      the first test row (70 % train / 30 % test by row count). A signal
      from the last train day executes on the first test day and a position
      carries across the boundary; only the evaluation (drawdown peak,
      halt, daily-loss pause) resets there.
-  5. Split the continuous run into train/test segments for evaluation
-     (trades by exit date; test initial equity == train final equity).
-  6. Print the Markdown report to stdout; write it to a file only when
+  6. Split the continuous run into train/test segments for evaluation
+     (trades by exit date; a cross-boundary trade's P&L is split at the
+     boundary so test metrics only see the post-boundary part; test
+     initial equity == train final equity).
+  7. Print the Markdown report to stdout; write it to a file only when
      --output is given (by default nothing is written).
 
 Usage:
@@ -31,7 +40,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from backtest import run_backtest, split_segments
-from data_loader import load_fx, load_prices, merge_prices_fx
+from data_loader import load_fx, load_prices, merge_prices_fx_asof
 from indicators import add_indicators
 from metrics import compute_metrics
 from report import generate_report, write_report
@@ -56,6 +65,7 @@ REQUIRED_CONFIG_KEYS = [
     "risk_free_rate",
     "max_drawdown_pct",
     "daily_loss_limit_pct",
+    "max_fx_age_days",
 ]
 
 
@@ -92,22 +102,34 @@ def main(argv=None) -> int:
     prices_path = resolve(config["prices_file"], here)
     fx_path = resolve(config["fx_file"], here)
 
-    prices = load_prices(prices_path)
+    # 1. Full XAU history; indicators + signals BEFORE the FX join.
+    prices_full = load_prices(prices_path)
     fx = load_fx(fx_path)
-    dropped_fx_dates = len(prices) - len(prices.index.intersection(fx.index))
-    data = merge_prices_fx(prices, fx)
-    n_records = len(data)
-    print(f"Loaded {n_records} merged rows "
-          f"({data.index.min().date()} to {data.index.max().date()})",
-          file=sys.stderr)
-
-    data = add_indicators(
-        data,
+    prices_full = add_indicators(
+        prices_full,
         sma_fast=int(config["sma_fast"]),
         sma_slow=int(config["sma_slow"]),
         atr_window=int(config["atr_window"]),
     )
-    data = generate_signals(data, fast_col="sma_fast", slow_col="sma_slow")
+    prices_full = generate_signals(
+        prices_full, fast_col="sma_fast", slow_col="sma_slow"
+    )
+
+    # 2. Backward as-of FX join (last PREVIOUS close, max age enforced).
+    data, fx_stats = merge_prices_fx_asof(
+        prices_full, fx, max_age_days=int(config["max_fx_age_days"])
+    )
+    n_records = len(data)
+    print(
+        f"Loaded {len(prices_full)} XAU rows "
+        f"({prices_full.index.min().date()} to "
+        f"{prices_full.index.max().date()}), joined {n_records} rows "
+        f"({data.index.min().date()} to {data.index.max().date()}); "
+        f"dropped no-FX={fx_stats['dropped_no_fx']}, "
+        f"stale-FX={fx_stats['dropped_stale_fx']}, "
+        f"max FX age used={fx_stats['max_fx_age_days_used']}d",
+        file=sys.stderr,
+    )
 
     boundary_idx = int(n_records * float(config["train_frac"]))
     boundary_idx = max(1, min(boundary_idx, n_records - 1))
@@ -133,7 +155,16 @@ def main(argv=None) -> int:
         "start": str(data.index.min().date()),
         "end": str(data.index.max().date()),
         "n_records": n_records,
-        "dropped_fx_dates": int(dropped_fx_dates),
+        "full_xau_start": str(prices_full.index.min().date()),
+        "full_xau_end": str(prices_full.index.max().date()),
+        "full_xau_rows": int(len(prices_full)),
+        "fx_start": str(fx.index.min().date()),
+        "fx_end": str(fx.index.max().date()),
+        "fx_rows": int(len(fx)),
+        "dropped_no_fx": int(fx_stats["dropped_no_fx"]),
+        "dropped_stale_fx": int(fx_stats["dropped_stale_fx"]),
+        "max_fx_age_days": int(fx_stats["max_fx_age_days"]),
+        "max_fx_age_days_used": int(fx_stats["max_fx_age_days_used"]),
     }
 
     text = generate_report(config, data_info, train, test, result["boundary"])

@@ -31,8 +31,8 @@ def _metrics_table(metrics: dict, n_rows: int) -> str:
         f"| Celkový výnos | {_fmt(metrics['total_return_pct'])} % |\n"
         f"| CAGR (kalendárne roky) | {cagr} % |\n"
         f"| Obdobie | {_fmt(metrics['years'])} rokov |\n"
-        f"| Počet pozorovaní (výnosy) | {metrics['n_returns']} |\n"
-        f"| Pozorovaní/rok | {_fmt(metrics['obs_per_year'], 1)} |\n"
+        f"| Počet kalendárnych denných výnosov | {metrics['n_returns']} |\n"
+        f"| Pozorovaní/rok (kalendárne dni) | {_fmt(metrics['obs_per_year'])} |\n"
         f"| Počet obchodov | {metrics['n_trades']} |\n"
         f"| Win rate | {_fmt(metrics['win_rate_pct'])} % |\n"
         f"| Profit factor | {_fmt(metrics['profit_factor'])} |\n"
@@ -86,8 +86,31 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     lines.append("")
     lines.append(f"- Nástroj: {config['symbol']} ({config['instrument']})")
     lines.append(f"- Zdroj: {config['source']} (zadarmo, bez API kľúča)")
-    lines.append(f"- Rozsah dát: {data_info['start']} až {data_info['end']}")
-    lines.append(f"- Počet záznamov (dni): {data_info['n_records']}")
+    lines.append(f"- Plná história XAU/USD: {data_info['full_xau_start']} až "
+                 f"{data_info['full_xau_end']} "
+                 f"({data_info['full_xau_rows']} záznamov)")
+    lines.append(f"- EUR/USD: {data_info['fx_start']} až "
+                 f"{data_info['fx_end']} ({data_info['fx_rows']} záznamov)")
+    lines.append(f"- Rozsah dát po FX joine: {data_info['start']} až "
+                 f"{data_info['end']}")
+    lines.append(f"- Počet záznamov (dni) po FX joine: "
+                 f"{data_info['n_records']}")
+    lines.append("- FX join: backward as-of — každý XAU dátum dostane "
+                 "posledný dostupný PREDCHÁDZAJÚCI kurz EUR/USD (nikdy "
+                 "budúci). Indikátory SMA a ATR aj signály sa počítajú "
+                 "z plnej histórie XAU/USD ešte pred joinom.")
+    lines.append(f"- Maximálny povolený vek použitého FX kurzu: "
+                 f"{data_info['max_fx_age_days']} kalendárnych dní; "
+                 f"maximálny skutočne použitý vek: "
+                 f"{data_info['max_fx_age_days_used']} dní. "
+                 f"Voľba 10 dní: najväčšia medzera v samotnej FX sérii "
+                 f"je 6 dní (víkendy/sviatky) a najstarší použitý kurz "
+                 f"má 5 dní, takže 10 dní pokryje bežné medzery s "
+                 f"rezervou a žiadny riadok sa nevyhadzuje pre zastaraný "
+                 f"kurz.")
+    lines.append(f"- XAU dátumy bez použiteľného FX kurzu (vynechané): "
+                 f"{data_info['dropped_no_fx']} pred prvým FX dátumom, "
+                 f"{data_info['dropped_stale_fx']} pre zastaraný kurz.")
     lines.append(f"- Tréningová časť: {train['start']} až {train['end']} "
                  f"({train['n_rows']} dní)")
     lines.append(f"- Testovacia časť: {test['start']} až {test['end']} "
@@ -95,9 +118,6 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     lines.append(f"- Rozdelenie: chronologické, "
                  f"{int(config['train_frac'] * 100)} % tréning / "
                  f"{100 - int(config['train_frac'] * 100)} % test")
-    if data_info.get("dropped_fx_dates"):
-        lines.append(f"- Dátumy bez EUR/USD kurzu (vynechané): "
-                     f"{data_info['dropped_fx_dates']}")
     lines.append("")
     lines.append("## Hranica train/test — definícia počiatočného stavu testu")
     lines.append("")
@@ -129,10 +149,15 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
             lines.append("- Tréning skončil v zastavenom stave (halt); "
                          "zastavenie sa na hranici zrušilo.")
     lines.append("- Obchody sa priraďujú podľa dátumu UZAVRETIA. Obchod")
-    lines.append("  otvorený v tréningu a uzavretý v teste patrí do testu.")
-    lines.append("  Jeho celé P&L je uvedené pri obchode, ale do výnosu")
-    lines.append("  testu sa započítava len časť po hranici — časť pred")
-    lines.append("  hranicou je už obsiahnutá v počiatočnom equity testu.")
+    lines.append("  otvorený v tréningu a uzavretý v teste patrí do testu,")
+    lines.append("  ale jeho P&L je ROZDELENÉ podľa hranice: časť pred")
+    lines.append("  hranicou je už obsiahnutá v počiatočnom equity testu")
+    lines.append("  (ako nerealizovaná likvidačná hodnota pozície na konci")
+    lines.append("  posledného tréningového dňa), takže v metrikách testu")
+    lines.append("  je obchod započítaný len časťou po hranici (riadok so")
+    lines.append("  vstupom na prvom testovacom dni za likvidačnú cenu na")
+    lines.append("  hranici). Celé P&L aj rozdelenie je uvedené v sekcii")
+    lines.append("  Cezhraničné obchody.")
     lines.append("")
     lines.append("## Stratégia")
     lines.append("")
@@ -163,9 +188,16 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     lines.append(f"- Maximálny drawdown: {config['max_drawdown_pct']} % — pri "
                  f"prekročení sa pozícia zlikviduje a obchodovanie sa "
                  f"zastaví do konca úseku.")
+    lines.append("")
+    lines.append("### Denný limit straty — pauza nových vstupov")
+    lines.append("")
     lines.append(f"- Denný limit straty: {config['daily_loss_limit_pct']} % — "
                  f"pri prekročení sa na nasledujúci deň nevstupuje do "
                  f"žiadnych nových obchodov (otvorená pozícia zostáva).")
+    lines.append("- Aktuálna implementácia nezaručuje maximálnu dennú "
+                 "stratu 1 %: strata sa zisťuje až pri close, gap alebo "
+                 "otvorená pozícia môže v jeden deň stratiť viac, a pauza "
+                 "len bráni novým vstupom, nezatvára otvorené pozície.")
     lines.append("- Oba limity sa vyhodnocujú v každom úseku zvlášť "
                  "(peak, zastavenie aj pauza sa na hranici resetujú).")
     lines.append("- Equity aj drawdown zahŕňajú otvorené pozície v "
@@ -197,6 +229,13 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
     test_metrics["initial_equity_eur"] = test["initial_equity_eur"]
     lines.append(_metrics_table(test_metrics, test["n_rows"]))
     lines.append("")
+    lines.append("Poznámka k Sharpe ratio (platí pre obe časti): výnosy sa "
+                 "počítajú na pravidelnej dennej kalendárnej rade "
+                 "(hodnota účtu sa v neobchodný deň nemení — forward-fill) "
+                 "a annualizujú sa odmocninou z 365,25; nepravidelné "
+                 "pozorovania sa neannualizujú ako rovnaké časové "
+                 "intervaly.")
+    lines.append("")
     lines.append("## Obchody")
     lines.append("")
     for label, part in (("Tréning", train), ("Test", test)):
@@ -207,20 +246,29 @@ def generate_report(config: dict, data_info: dict, train: dict, test: dict,
             lines.append("  - dôvody výstupu: " + ", ".join(
                 f"{k}: {v}" for k, v in sorted(reasons.items())
             ))
-    cross = test["cross_boundary_trades"]
-    if len(cross):
+    cross = test.get("cross_boundary_detail") or []
+    if cross:
         lines.append("")
         lines.append("### Cezhraničné obchody (otvorené v tréningu, uzavreté v teste)")
         lines.append("")
-        for _, trade in cross.iterrows():
+        lines.append("P&L každého cezhraničného obchodu je rozdelené podľa "
+                     "hranice. Časť pred hranicou je už obsiahnutá v "
+                     "počiatočnom equity testu; metriky testu (vrátane "
+                     "počtu obchodov, win rate a profit factoru) používajú "
+                     "len časť po hranici. Platí: časť pred hranicou + "
+                     "časť po hranici = celé P&L.")
+        lines.append("")
+        for trade in cross:
             lines.append(
                 f"- Vstup {str(trade['entry_date'])[:10]} "
-                f"({ _fmt(trade['entry_price'])} USD/oz, "
+                f"({_fmt(trade['entry_price'])} USD/oz, "
                 f"{_fmt(trade['size_oz'])} oz) → výstup "
                 f"{str(trade['exit_date'])[:10]} "
                 f"({_fmt(trade['exit_price'])} USD/oz, "
-                f"dôvod {trade['exit_reason']}), P&L "
-                f"{_fmt(trade['pnl_eur'])} EUR"
+                f"dôvod {trade['exit_reason']}), celé P&L "
+                f"{_fmt(trade['pnl_eur_full'])} EUR, z toho pred "
+                f"hranicou {_fmt(trade['pnl_eur_pre'])} EUR a po "
+                f"hranici {_fmt(trade['pnl_eur_post'])} EUR"
             )
     lines.append("")
     return "\n".join(lines)

@@ -195,21 +195,31 @@ class TestFix3CalendarAnnualization(unittest.TestCase):
         self.assertLess(m["cagr_pct"], 100.0)
 
     def test_sharpe_with_obs_per_year(self):
-        """(3) Sharpe from per-observation returns and obs/year."""
+        """(3) Sharpe from CALENDAR daily returns (round-2 fix): the equity
+        curve is reindexed onto a regular daily calendar series
+        (forward-fill), so n_returns counts calendar days and
+        obs_per_year is 365.25."""
         dates = pd.bdate_range("2020-01-01", periods=4)  # Jan 1,2,3,6
         equity = pd.Series([100.0, 110.0, 110.0, 121.0], index=dates)
         m = compute_metrics(equity, pd.DataFrame(
             {"pnl_eur": [], "holding_days": []}), 100.0)
-        returns = [0.10, 0.0, 0.10]
-        mean = sum(returns) / 3
-        var = sum((r - mean) ** 2 for r in returns) / 2  # ddof=1
-        std = math.sqrt(var)
-        # 3 returns over a 5-calendar-day span (Jan 1 -> Jan 6).
-        obs_per_year = 3 / (5 / 365.25)
-        expected = (mean / std) * math.sqrt(obs_per_year)
-        self.assertAlmostEqual(m["obs_per_year"], obs_per_year, places=2)
-        self.assertEqual(m["n_returns"], 3)
+        # Calendar series Jan 1..6 (6 days): 100, 110, 110, 110, 110, 121
+        # (Jan 4-5 are weekend days, forward-filled).
+        cal_returns = [0.10, 0.0, 0.0, 0.0, 0.10]
+        self.assertEqual(m["n_returns"], 5)
+        self.assertAlmostEqual(m["obs_per_year"], 365.25, places=2)
+        mean = sum(cal_returns) / 5
+        var = sum((r - mean) ** 2 for r in cal_returns) / 4  # ddof=1
+        expected = (mean / math.sqrt(var)) * math.sqrt(365.25)
         self.assertAlmostEqual(m["sharpe"], expected, places=1)
+        # It must NOT equal the naive per-observation annualization
+        # (3 returns over a 5-day span, obs/year = 3/(5/365.25)).
+        naive_obs = 3 / (5 / 365.25)
+        naive_returns = [0.10, 0.0, 0.10]
+        naive_mean = sum(naive_returns) / 3
+        naive_var = sum((r - naive_mean) ** 2 for r in naive_returns) / 2
+        naive = (naive_mean / math.sqrt(naive_var)) * math.sqrt(naive_obs)
+        self.assertNotAlmostEqual(m["sharpe"], naive, places=1)
 
     def test_sharpe_zero_when_no_variance(self):
         """(3) Constant returns -> std == 0 -> Sharpe 0.0."""
