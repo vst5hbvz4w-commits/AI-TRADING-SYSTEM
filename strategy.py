@@ -18,13 +18,26 @@ Stop-loss:
 - stop = entry_price - stop_atr_mult * ATR(t), where ATR(t) is the ATR
   value as of the signal day t (data up to day t inclusive).
 
-Position sizing (FX-aware):
+Position sizing (FX-aware, cost-aware):
 - Capital and risk are in EUR; XAU/USD is quoted in USD per ounce.
 - risk_eur = risk_pct * equity_eur (equity at close of signal day t).
 - risk_usd = risk_eur * EURUSD(t)   [EURUSD = USD per 1 EUR, close of day t]
-- size_oz = risk_usd / (entry_price - stop), rounded DOWN to the position
-  step (0.01 oz). If the result is below the minimum size (0.01 oz) the
-  trade is skipped (size 0.0).
+- The executed entry price is open(t+1) + spread/2 + slippage; the stop
+  level is entry - stop_atr_mult * ATR(t); a normal stop exit executes at
+  stop - spread/2 - slippage. The planned loss per ounce at a NORMAL
+  stop hit is therefore:
+      loss_per_oz = (entry - stop) + spread/2 + slippage
+                  = stop_atr_mult * ATR(t) + spread/2 + slippage.
+- Commission is a flat amount per side (see config: commission_usd), so a
+  round trip costs 2 * commission. The position size is:
+      size_oz = (risk_usd - 2 * commission) / loss_per_oz,
+  rounded DOWN to the position step (0.01 oz). If the numerator is <= 0
+  or the result is below the minimum size (0.01 oz) the trade is skipped
+  (size 0.0). After rounding down, the planned loss at a normal stop hit
+  is <= the risk (never above it).
+- A GAP through the stop can make the realized loss larger than the
+  planned risk: the exit then happens at the (worse) open price. That
+  is unavoidable and is NOT covered by this sizing.
 """
 
 from __future__ import annotations
@@ -66,21 +79,34 @@ def position_size(
     eurusd: float,
     entry_price: float,
     stop_price: float,
+    spread: float = 0.0,
+    slippage: float = 0.0,
+    commission: float = 0.0,
     min_size: float = 0.01,
     step: float = 0.01,
 ) -> float:
-    """Position size in ounces, FX-aware, rounded down to ``step``.
+    """Position size in ounces, FX-aware and cost-aware, rounded down to ``step``.
 
     ``risk_pct`` is a fraction (0.0025 = 0.25 %). ``eurusd`` is USD per 1 EUR
-    at the close of the signal day. Returns 0.0 when the computed size is
-    below ``min_size`` (trade is skipped).
+    at the close of the signal day. ``spread``/``slippage`` are USD/oz,
+    ``commission`` is a flat USD amount per side. The planned loss at a
+    NORMAL stop hit equals the risk (up to rounding down to ``step``):
+    size = (risk_usd - 2 * commission) / ((entry - stop) + spread/2 + slippage).
+    Returns 0.0 when the numerator is <= 0 or the computed size is below
+    ``min_size`` (trade is skipped). A gap through the stop can still lose
+    more than the planned risk.
     """
     risk_eur = float(equity_eur) * float(risk_pct)
     risk_usd = risk_eur * float(eurusd)
-    distance = float(entry_price) - float(stop_price)
-    if distance <= 0 or risk_usd <= 0:
+    loss_per_oz = (
+        float(entry_price) - float(stop_price)
+        + float(spread) / 2.0
+        + float(slippage)
+    )
+    budget_usd = risk_usd - 2.0 * float(commission)
+    if loss_per_oz <= 0 or budget_usd <= 0:
         return 0.0
-    raw = risk_usd / distance
+    raw = budget_usd / loss_per_oz
     size = math.floor(raw / step) * step
     size = round(size, 2)
     if size < min_size:

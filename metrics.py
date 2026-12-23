@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
 """metrics.py (Phase 2).
 
-Performance metrics for a backtest, computed from the daily equity curve
-(in EUR) and the closed trades.
+Performance metrics for a backtest, computed from the equity curve
+(in EUR, DatetimeIndex) and the closed trades.
 
+Annualization uses the REAL calendar time of the segment, not a fixed
+252 trading days per year:
+- years = (last_date - first_date).days / 365.25
 - total_return_pct: (final - initial) / initial * 100.
-- cagr_pct: annualized return with 252 trading days/year; None when the
-  equity curve is empty or final equity <= 0.
+- cagr_pct: (final / initial) ** (1 / years) - 1; None when the equity
+  curve has fewer than 2 points, years <= 0 or final equity <= 0.
 - win_rate_pct: winning trades / all trades * 100 (0.0 with no trades).
 - profit_factor: gross profit / |gross loss|; inf when there are wins and
   no losses; 0.0 with no trades.
 - max_drawdown_pct: magnitude of the largest peak-to-trough fall of the
   equity curve, as a positive number (e.g. 8.5 means -8.5 %).
-- sharpe: mean(daily returns) / std(daily returns) * sqrt(252), rf = 0;
-  0.0 when there are fewer than 2 returns or std == 0.
+- sharpe: computed from the per-observation returns
+  r_i = equity[i] / equity[i-1] - 1, with obs_per_year = n_returns / years:
+  sharpe = (mean(r) - rf / obs_per_year) / std(r, ddof=1) * sqrt(obs_per_year);
+  0.0 when there are fewer than 2 returns, std == 0 or obs_per_year <= 0.
+  The risk-free rate rf is annual (fraction, e.g. 0.0).
 - avg_win_eur / avg_loss_eur: mean P&L of winning / losing trades
   (avg_loss_eur is negative); 0.0 when the group is empty.
 - avg_holding_days: mean holding time in calendar days; 0.0 with no trades.
+- years: calendar years spanned by the equity curve.
+- n_returns: number of per-observation returns (len(equity) - 1).
+- obs_per_year: n_returns / years.
 """
 
 from __future__ import annotations
@@ -25,43 +34,51 @@ import math
 
 import pandas as pd
 
-TRADING_DAYS_PER_YEAR = 252
+DAYS_PER_YEAR = 365.25
 
 
 def compute_metrics(
     equity: pd.Series,
     trades: pd.DataFrame,
     initial_capital: float,
-    trading_days_per_year: int = TRADING_DAYS_PER_YEAR,
     risk_free_rate: float = 0.0,
 ) -> dict:
-    """Compute all metrics. ``equity`` is a daily EUR series, one value/row."""
+    """Compute all metrics. ``equity`` is a EUR series with DatetimeIndex."""
     if initial_capital <= 0:
         raise ValueError("initial capital must be > 0")
-    n_days = len(equity)
-    final = float(equity.iloc[-1]) if n_days else float(initial_capital)
+    n_points = len(equity)
+    final = float(equity.iloc[-1]) if n_points else float(initial_capital)
     total_return_pct = (final - initial_capital) / initial_capital * 100.0
 
-    if n_days > 0 and final > 0:
-        cagr_pct = (
-            (final / initial_capital) ** (trading_days_per_year / n_days) - 1.0
-        ) * 100.0
+    if n_points >= 2:
+        years = (equity.index[-1] - equity.index[0]).days / DAYS_PER_YEAR
+    else:
+        years = 0.0
+
+    if years > 0 and final > 0:
+        cagr_pct = ((final / initial_capital) ** (1.0 / years) - 1.0) * 100.0
     else:
         cagr_pct = None
 
     returns = equity.pct_change().dropna()
-    if len(returns) >= 2 and float(returns.std()) > 0:
-        sharpe = (
-            (float(returns.mean()) - risk_free_rate / trading_days_per_year)
-            / float(returns.std())
-            * math.sqrt(trading_days_per_year)
-        )
+    n_returns = len(returns)
+    obs_per_year = (n_returns / years) if years > 0 and n_returns > 0 else 0.0
+    if n_returns >= 2 and obs_per_year > 0:
+        std = float(returns.std(ddof=1))
+        if std > 0:
+            sharpe = (
+                (float(returns.mean()) - risk_free_rate / obs_per_year)
+                / std
+                * math.sqrt(obs_per_year)
+            )
+        else:
+            sharpe = 0.0
     else:
         sharpe = 0.0
 
     running_max = equity.cummax()
     drawdown = (equity - running_max) / running_max
-    max_drawdown_pct = float(-drawdown.min() * 100.0) if n_days else 0.0
+    max_drawdown_pct = float(-drawdown.min() * 100.0) if n_points else 0.0
 
     n_trades = len(trades)
     if n_trades:
@@ -97,5 +114,8 @@ def compute_metrics(
         "avg_loss_eur": float(avg_loss_eur),
         "avg_holding_days": float(avg_holding_days),
         "final_equity_eur": float(final),
-        "n_days": int(n_days),
+        "n_days": int(n_points),
+        "years": float(years),
+        "n_returns": int(n_returns),
+        "obs_per_year": float(obs_per_year),
     }

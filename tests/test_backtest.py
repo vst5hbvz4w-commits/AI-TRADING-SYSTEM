@@ -41,6 +41,8 @@ def _config(**overrides):
         "commission_usd": 0.0,
         "min_position_oz": 0.01,
         "position_step_oz": 0.01,
+        "max_drawdown_pct": 8.0,
+        "daily_loss_limit_pct": 1.0,
     }
     cfg.update(overrides)
     return cfg
@@ -79,11 +81,12 @@ class TestExecutionCosts(unittest.TestCase):
         self.assertAlmostEqual(trade["entry_price"], 2000.0 + 0.175 + 0.10)
         self.assertAlmostEqual(trade["exit_price"], 2010.0 - 0.175 - 0.10)
         self.assertEqual(trade["exit_reason"], "signal")
-        # Size: 12.50 USD risk / 15 USD distance = 0.8333 -> 0.83 oz.
-        self.assertAlmostEqual(trade["size_oz"], 0.83)
-        self.assertAlmostEqual(trade["pnl_usd"], 9.45 * 0.83)
-        self.assertAlmostEqual(trade["pnl_eur"], 9.45 * 0.83)
-        self.assertAlmostEqual(result["equity"].iloc[-1], 5000.0 + 9.45 * 0.83)
+        # Size (cost-aware): loss/oz = 15 + 0.175 + 0.10 = 15.275;
+        # 12.50 / 15.275 = 0.8183 -> 0.81 oz.
+        self.assertAlmostEqual(trade["size_oz"], 0.81)
+        self.assertAlmostEqual(trade["pnl_usd"], 9.45 * 0.81)
+        self.assertAlmostEqual(trade["pnl_eur"], 9.45 * 0.81)
+        self.assertAlmostEqual(result["equity"].iloc[-1], 5000.0 + 9.45 * 0.81)
 
     def test_stop_exit_uses_stop_price(self):
         """Non-gap stop: exit = stop - spread/2 - slippage."""
@@ -134,17 +137,21 @@ class TestPositionSizing(unittest.TestCase):
 
         result = run_backtest(df, _config(), 5000.0)
         trade = result["trades"].iloc[0]
-        # risk_eur 12.50 -> risk_usd 25.00; 25/15 = 1.6667 -> 1.66 oz.
-        self.assertAlmostEqual(trade["size_oz"], 1.66)
-        # EUR P&L is identical to the EURUSD=1.0 case (size doubles, FX halves).
-        self.assertAlmostEqual(trade["pnl_eur"], 9.45 * 0.83)
+        # risk_eur 12.50 -> risk_usd 25.00; loss/oz = 15.275;
+        # 25/15.275 = 1.6367 -> 1.63 oz.
+        self.assertAlmostEqual(trade["size_oz"], 1.63)
+        # EUR P&L is the same as in the EURUSD=1.0 case up to one 0.01 oz
+        # rounding step (9.45 USD/oz * 0.01 oz = 0.0945 EUR).
+        self.assertAlmostEqual(trade["pnl_eur"], 9.45 * 0.81, delta=0.10)
 
         df1 = _base_df(60)
         df1.iloc[50, df1.columns.get_loc("entry_signal")] = True
         df1.iloc[55, df1.columns.get_loc("exit_signal")] = True
         df1.iloc[56, df1.columns.get_loc("Open")] = 2010.0
         trade1 = run_backtest(df1, _config(), 5000.0)["trades"].iloc[0]
-        self.assertAlmostEqual(trade["size_oz"], 2.0 * trade1["size_oz"])
+        # Size doubles with EURUSD up to one rounding step (0.01 oz).
+        self.assertAlmostEqual(trade["size_oz"], 2.0 * trade1["size_oz"],
+                                delta=0.01)
 
     def test_position_below_minimum_is_skipped(self):
         """Size < 0.01 oz -> no trade at all."""
