@@ -13,6 +13,13 @@ only structural differences are:
   ``entry_signal`` / ``exit_signal``;
 - a signal in the opposite direction of an open position closes it
   and opens the reversed position at the same next open;
+- OPTIONAL target exit (mean reversion, Phase 3 strategy 2): when
+  the frame has boolean columns ``exit_long_signal`` /
+  ``exit_short_signal`` (default all False when absent), a target
+  signal schedules a PLAIN exit at the next open (reason 'target',
+  no reversal). A signal in the opposite direction takes precedence
+  over a target exit (it exits AND reverses). Without those columns
+  the engine behaves exactly as before (SMA strategy);
 - the conversion rate is the EUR/USD price itself (column ``rate``,
   equal to Close), because the account is in EUR and the instrument
   is quoted in USD per 1 EUR;
@@ -31,6 +38,8 @@ Execution rules (exactly as in Phase 2, made symmetric):
            short -> price = open(t+1) - spread/2 - slippage.
 - Signal exit:  long  -> price = open(t+1) - spread/2 - slippage.
                 short -> price = open(t+1) + spread/2 + slippage.
+  (A target exit uses the same open execution price; the trade's
+  exit reason is 'target' instead of 'signal'.)
 - Stop-loss: checked every day after entry (including the entry day)
   using that day's Low (long) / High (short).
   Long, low <= stop:
@@ -113,6 +122,7 @@ Safety limits (values from Phase 1, per segment, peak reset at boundary):
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 from strategy_eurusd import (
@@ -279,6 +289,18 @@ def run_backtest(
     short_sig = df["short_signal"].fillna(False).to_numpy(dtype=bool)
     dates = df.index
     n = len(df)
+    # Optional target-exit columns (mean reversion): absent = all False,
+    # so strategies without them (SMA) behave exactly as before.
+    exit_long_sig = (
+        df["exit_long_signal"].fillna(False).to_numpy(dtype=bool)
+        if "exit_long_signal" in df.columns
+        else np.zeros(n, dtype=bool)
+    )
+    exit_short_sig = (
+        df["exit_short_signal"].fillna(False).to_numpy(dtype=bool)
+        if "exit_short_signal" in df.columns
+        else np.zeros(n, dtype=bool)
+    )
 
     if boundary_idx is not None and not 0 < boundary_idx < n:
         raise ValueError("boundary_idx must be between 1 and len(df) - 1")
@@ -297,6 +319,7 @@ def run_backtest(
     last_equity = float(initial_capital_eur)
     position = None  # dict(entry_price, stop, size_eur, direction, entry_date, entry_row)
     pending_exit = False
+    pending_exit_reason = "signal"  # "signal" (exit+maybe reversal) or "target" (plain exit)
     pending_entry_dir = 0  # 0 = none, +1 = long, -1 = short
     boundary = None
     segment_peak = float(initial_capital_eur)
@@ -403,12 +426,14 @@ def run_backtest(
         # 1. Pending signal exit: execute at today's open.
         if position is not None and pending_exit:
             pending_exit = False
+            reason = pending_exit_reason
+            pending_exit_reason = "signal"
             close_position(
                 _exit_price_at_open(
                     int(position["direction"]), opens[i], spread, slippage
                 ),
                 dates[i],
-                "signal",
+                reason,
                 i,
             )
 
@@ -521,6 +546,7 @@ def run_backtest(
                 )
             segment_halted = True
             pending_exit = False
+            pending_exit_reason = "signal"
             pending_entry_dir = 0
 
         # 4a2. Overnight financing (swap): charged at the close of day i
@@ -556,11 +582,23 @@ def run_backtest(
                 direction = int(position["direction"])
                 if direction > 0 and short_sig[i]:
                     pending_exit = True
+                    pending_exit_reason = "signal"
                     if not long_only:
                         pending_entry_dir = -1  # reversal into short
                 elif direction < 0 and long_sig[i]:
                     pending_exit = True
+                    pending_exit_reason = "signal"
                     pending_entry_dir = 1  # reversal into long
+                elif direction > 0 and exit_long_sig[i]:
+                    # Target exit (mean reversion): plain exit at the
+                    # next open, no reversal. The opposite-direction
+                    # signal above takes precedence (it exits AND
+                    # reverses).
+                    pending_exit = True
+                    pending_exit_reason = "target"
+                elif direction < 0 and exit_short_sig[i]:
+                    pending_exit = True
+                    pending_exit_reason = "target"
             else:
                 if long_sig[i]:
                     pending_entry_dir = 1
